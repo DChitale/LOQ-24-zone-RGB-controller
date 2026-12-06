@@ -47,6 +47,9 @@ namespace RGBController.Interop
         public static extern int rgb_connect_keyboard(ushort vid, ushort pid);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int rgb_is_keyboard_connected();
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern int rgb_set_light_control_owner(int enable);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -81,6 +84,21 @@ namespace RGBController.Interop
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         private static extern void rgb_free_string(IntPtr ptr);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr rgb_set_custom_layout([MarshalAs(UnmanagedType.LPUTF8Str)] string groups);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr rgb_save_custom_effect([MarshalAs(UnmanagedType.LPUTF8Str)] string profile);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr rgb_remove_custom_effect([MarshalAs(UnmanagedType.LPUTF8Str)] string id);
+
+        public static string SaveCustomEffect(string profile) => MarshalStringAndFree(rgb_save_custom_effect(profile));
+
+        public static string RemoveCustomEffect(string id) => MarshalStringAndFree(rgb_remove_custom_effect(id));
+
+        public static string SetCustomLayout(string groups) => MarshalStringAndFree(rgb_set_custom_layout(groups));
 
         // Helper wrappers to automatically convert native string pointers and free them
         public static string GetPresetMetadata() => MarshalStringAndFree(rgb_get_preset_metadata());

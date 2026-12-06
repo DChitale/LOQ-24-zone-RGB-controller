@@ -20,11 +20,13 @@ namespace RGBController.Controls
         private Panel statusPanel;
         private Label statusHeaderLabel;
         private Label statusTextLabel;
+        private readonly System.Windows.Forms.Timer connectionTimer = new() { Interval = 500 };
 
         public HardwarePanel()
         {
             InitializeComponent();
             ApplyTheme();
+            connectionTimer.Tick += (_, _) => RefreshConnectionStatus();
         }
 
         private void InitializeComponent()
@@ -118,7 +120,6 @@ namespace RGBController.Controls
             this.statusPanel.Name = "statusPanel";
             this.statusPanel.Size = new Size(820, 80);
             this.statusPanel.TabIndex = 4;
-            this.statusPanel.Visible = false;
 
             // 
             // statusHeaderLabel
@@ -136,7 +137,7 @@ namespace RGBController.Controls
             this.statusTextLabel.Location = new Point(12, 32);
             this.statusTextLabel.Name = "statusTextLabel";
             this.statusTextLabel.Size = new Size(794, 36);
-            this.statusTextLabel.Text = "Interface ready.";
+            this.statusTextLabel.Text = "";
 
             // 
             // HardwarePanel
@@ -187,7 +188,6 @@ namespace RGBController.Controls
 
         private void ConnectButton_Click(object? sender, EventArgs e)
         {
-            statusPanel.Visible = true;
             try
             {
                 string vidStr = vidTextBox.Text.Trim();
@@ -219,6 +219,28 @@ namespace RGBController.Controls
                 statusTextLabel.ForeColor = Color.IndianRed;
                 statusTextLabel.Text = $"Error: {ex.Message}";
             }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            connectionTimer.Enabled = Visible;
+            if (Visible)
+                RefreshConnectionStatus();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                connectionTimer.Dispose();
+            base.Dispose(disposing);
+        }
+
+        private void RefreshConnectionStatus()
+        {
+            statusHeaderLabel.Text = RgbInterop.rgb_is_keyboard_connected() == 1
+                ? "Keyboard connected"
+                : "Keyboard disconnected";
         }
     }
 }

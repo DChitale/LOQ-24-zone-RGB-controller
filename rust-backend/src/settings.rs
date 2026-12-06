@@ -5,6 +5,12 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub custom_zones: Vec<crate::custom::ZoneGroup>,
+
+    #[serde(default)]
+    pub custom_effects: Vec<crate::custom::SavedEffect>,
+
     /// Enable automatic fix on system startup
     pub auto_fix_on_startup: bool,
     
@@ -36,6 +42,8 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            custom_zones: vec![],
+            custom_effects: vec![],
             auto_fix_on_startup: false,  // Disabled by default - user must opt-in
             startup_delay_seconds: 60,
             fix_on_app_launch: true,
@@ -46,6 +54,24 @@ impl Default for AppSettings {
             preset_cycle_effects: Vec::new(),
             preset_tweaks: std::collections::HashMap::new(),
         }
+    }
+}
+
+impl AppSettings {
+    pub fn remove_custom_effect(&mut self, id: &str) -> Result<(), String> {
+        if id == "custom" && !self.custom_zones.is_empty() {
+            self.custom_zones.clear();
+        } else if id.starts_with(crate::custom::SAVED_PREFIX) {
+            let index = self.custom_effects.iter().position(|effect| effect.id == id)
+                .ok_or("Custom effect was not found")?;
+            self.custom_effects.remove(index);
+        } else {
+            return Err("Custom effect was not found".into());
+        }
+
+        self.preset_cycle_effects.retain(|preset| !preset.eq_ignore_ascii_case(id));
+        self.preset_tweaks.remove(id);
+        Ok(())
     }
 }
 
@@ -83,7 +109,8 @@ pub fn load_settings() -> Result<AppSettings, Box<dyn std::error::Error>> {
     }
     
     let contents = fs::read_to_string(settings_path)?;
-    let settings: AppSettings = serde_json::from_str(&contents)?;
+    let mut settings: AppSettings = serde_json::from_str(&contents)?;
+    settings.preset_cycle_effects.retain(|id| !crate::presets::is_retired_preset(id));
     
     Ok(settings)
 }
@@ -93,7 +120,9 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), Box<dyn std::error::E
     let settings_path = get_settings_path()?;
     let json = serde_json::to_string_pretty(settings)?;
     
-    fs::write(settings_path, json)?;
+    let temporary = settings_path.with_extension("json.tmp");
+    fs::write(&temporary, json)?;
+    fs::rename(temporary, settings_path)?;
     
     Ok(())
 }

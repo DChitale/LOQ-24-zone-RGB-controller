@@ -98,7 +98,9 @@ impl Color {
 
 
 pub struct LedController {
+    buffer_only: bool,
     device: Option<HidDevice>,
+    device_ids: (u16, u16),
     frame_buffer: [Color; NUM_ZONES],
     ui_frame: Arc<Mutex<Vec<Color>>>, //frontend-visible frame
     brightness: f32, // global brightness (0.0 - 1.0), applied as final pass
@@ -107,7 +109,9 @@ pub struct LedController {
 impl LedController {
     pub fn new(ui_frame: Arc<Mutex<Vec<Color>>>) -> Self {
         LedController { 
-            device: None, 
+            buffer_only: false,
+            device: None,
+            device_ids: (VID, PID),
             frame_buffer: [Color::black(); NUM_ZONES],
             ui_frame,
             brightness: 1.0,
@@ -115,9 +119,16 @@ impl LedController {
         
     }
 
+    pub fn buffer_only() -> Self {
+        let mut controller = Self::new(Arc::new(Mutex::new(Vec::new())));
+        controller.buffer_only = true;
+        controller
+    }
+
     /// Connect to the RGB keyboard controller (interface 1)
     pub fn connect(&mut self) -> Result<(), String> {
-        self.connect_device(VID, PID)
+        let (vid, pid) = self.device_ids;
+        self.connect_device(vid, pid)
     }
 
     /// Connect to the RGB keyboard controller with custom VID/PID (interface 1)
@@ -132,6 +143,7 @@ impl LedController {
             {
                 self.device = api.open_path(device_info.path()).ok();
                 if self.device.is_some() {
+                    self.device_ids = (vid, pid);
                     return Ok(());
                 }
             }
@@ -163,8 +175,18 @@ impl LedController {
     /// Drop the current (potentially stale) HID handle and reconnect.
     /// Called automatically by the effect loop after detecting a resume from sleep.
     pub fn reconnect(&mut self) -> Result<(), String> {
-        self.device = None;
-        self.connect()
+        self.disconnect();
+        self.connect()?;
+        self.flush_buffered()
+    }
+
+    fn send_report(&mut self, report: &[u8]) -> Result<(), String> {
+        let device = self.device.as_ref().ok_or("Not connected")?;
+        if let Err(error) = device.send_feature_report(report) {
+            self.disconnect();
+            return Err(error.to_string());
+        }
+        Ok(())
     }
 
     // ===================================================================
@@ -221,7 +243,8 @@ impl LedController {
             return Err(format!("Invalid zone range: {}-{}", start, end));
         }
         
-        let device = self.device.as_ref().ok_or("Not connected")?;
+        self.frame_buffer[start as usize..=end as usize].fill(color);
+        if self.buffer_only { return Ok(()); }
 
         // Compute perceptually-scaled color for the device/UI (do NOT replace logical buffer)
         let scaled = color.perceptual_scale(self.brightness);
@@ -240,12 +263,7 @@ impl LedController {
         ];
         
         buf.resize(PACKET_SIZE, 0);
-        device.send_feature_report(&buf).map_err(|e| e.to_string())?;
-        
-        // Update internal frame buffer (logical color) to keep state synchronized
-        for i in start..=end {
-            self.frame_buffer[i as usize] = color;
-        }
+        self.send_report(&buf)?;
         
         // Update frontend-visible frame with SCALED colors so the UI matches the device
         let mut frame = self.ui_frame.lock().unwrap();
@@ -277,8 +295,7 @@ impl LedController {
     /// * `zone_start` - Starting zone index (0, 8, or 16)
     /// * `colors` - Array of exactly 8 colors
     /// * `commit` - Set to true for the last packet to apply changes
-    fn send_zone_packet(&self, zone_start: u8, colors: &[Color; 8], commit: bool) -> Result<(), String> {
-        let device = self.device.as_ref().ok_or("Not connected")?;
+    fn send_zone_packet(&mut self, zone_start: u8, colors: &[Color; 8], commit: bool) -> Result<(), String> {
         
         let mut buf = vec![
             0x04,                             // Command
@@ -301,14 +318,14 @@ impl LedController {
         }
         
         buf.resize(PACKET_SIZE, 0);
-        device.send_feature_report(&buf).map_err(|e| e.to_string())?;
-        Ok(())
+        self.send_report(&buf)
     }
 
     /// Flush the frame buffer to the device using command 0x04
     /// Sends all 24 zones in 3 packets (8 zones each)
     /// The last packet has the commit flag set to apply changes
-    pub fn flush_buffered(&self) -> Result<(), String> {
+    pub fn flush_buffered(&mut self) -> Result<(), String> {
+        if self.buffer_only { return Ok(()); }
         // Prepare color arrays for each packet (logical colors)
         let mut colors_0_7 = [Color::black(); 8];
         let mut colors_8_15 = [Color::black(); 8];

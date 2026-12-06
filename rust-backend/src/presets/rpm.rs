@@ -2,7 +2,10 @@ use crate::led_driver::{LedController, Color, NUM_ZONES};
 use crate::effects::Effect;
 use rand::Rng;
 
+pub(crate) const DEFAULT_COLOR: Color = Color { r: 255, g: 21, b: 0 };
+
 pub struct FerrariRpmEffect {
+    color: Color,
     pos: f32,
     speed: f32,
     direction: f32,
@@ -15,8 +18,9 @@ pub struct FerrariRpmEffect {
 }
 
 impl FerrariRpmEffect {
-    pub fn new() -> Self {
+    pub fn new(color: Color) -> Self {
         Self {
+            color,
             pos: -6.0,
             speed: 0.0,
             direction: 1.0,
@@ -42,6 +46,7 @@ impl Effect for FerrariRpmEffect {
 
     fn update(&mut self, controller: &mut LedController, time: f32, delta: f32) {
         let mut rng = rand::thread_rng();
+        let default_color = self.color == DEFAULT_COLOR;
 
         // === Soft throttle rhythm ===
         let mut throttle = (time * 2.0).sin(); // slower oscillation
@@ -83,10 +88,13 @@ impl Effect for FerrariRpmEffect {
                 let mut heat = 1.0 - dist / 6.0;
                 heat = heat.max(0.0).powf(1.5); // softer falloff
 
-                let hue = 5.0 + heat * 35.0;
                 let val = (0.2 + heat * (0.7 + self.rpm * 0.4)).min(1.0);
 
-                let color = Color::from_hsv(hue, 1.0, val);
+                let color = if default_color {
+                    Color::from_hsv(5.0 + heat * 35.0, 1.0, val)
+                } else {
+                    self.color.scale(val)
+                };
                 controller.set_zone(z, color);
             }
         }
@@ -108,8 +116,10 @@ impl Effect for FerrariRpmEffect {
             let tail = (self.pos - 2.0 * self.direction).round() as i32;
             if tail >= 0 && tail < NUM_ZONES as i32 {
                 let color = match rng.gen_range(0..3) {
-                    0 => Color::new(255, 140, 50),
-                    1 => Color::new(255, 180, 80),
+                    0 if default_color => Color::new(255, 140, 50),
+                    1 if default_color => Color::new(255, 180, 80),
+                    0 => self.color.scale(0.75),
+                    1 => self.color,
                     _ => Color::white(),
                 };
                 controller.set_zone(tail as usize, color);
@@ -123,5 +133,26 @@ impl Effect for FerrariRpmEffect {
 
     fn name(&self) -> &str {
         "FerrariRpmEffect"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::{ParameterValue, PresetConfig};
+
+    #[test]
+    fn renders_selected_color_and_defaults_to_the_original_trail() {
+        let mut preset = PresetConfig { name: "rpm".into(), parameters: Default::default() };
+        let mut controller = LedController::buffer_only();
+        crate::create_effect(&preset).unwrap().update(&mut controller, 0.0, 0.5);
+        let default = controller.get_zone(0);
+        assert!(default.r > default.g && default.g > 0 && default.b == 0);
+
+        preset.parameters.insert("color".into(), ParameterValue::Color { r: 0, g: 0, b: 200 });
+        crate::create_effect(&preset).unwrap().update(&mut controller, 0.0, 0.5);
+        let selected = controller.get_zone(0);
+        assert!(selected.b > 0 && selected.b <= 200);
+        assert_eq!((selected.r, selected.g), (0, 0));
     }
 }

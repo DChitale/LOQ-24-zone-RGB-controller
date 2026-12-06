@@ -1,6 +1,5 @@
 use crate::led_driver::{LedController, Color, NUM_ZONES};
 use crate::effects::Effect;
-use crate::input_handler::KEY_EVENTS;
 
 struct Ripple {
     center: f32,
@@ -31,18 +30,17 @@ impl Effect for RainbowRippleEffect {
         self.ripples.clear();
     }
 
-    fn update(&mut self, controller: &mut LedController, time: f32, _delta: f32) {
-        // 1. Consume new key events
-        if let Ok(mut events) = KEY_EVENTS.lock() {
-            for zone in events.drain(..) {
-                self.ripples.push(Ripple {
-                    center: zone as f32,
-                    start_time: time,
-                    hue_offset: (time * 60.0) % 360.0,
-                });
-            }
+    fn key_events(&mut self, zones: &[u32], time: f32) {
+        for &zone in zones {
+            self.ripples.push(Ripple {
+                center: zone as f32,
+                start_time: time,
+                hue_offset: (time * 60.0) % 360.0,
+            });
         }
+    }
 
+    fn update(&mut self, controller: &mut LedController, time: f32, _delta: f32) {
         // 2. Clean up old ripples
         self.ripples.retain(|r| time - r.start_time < self.lifetime);
 

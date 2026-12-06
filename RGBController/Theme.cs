@@ -6,37 +6,33 @@ namespace RGBController
 {
     public static class Theme
     {
-        public static readonly Color Background = Color.FromArgb(5, 5, 5); // #050505
-        public static readonly Color Card = Color.FromArgb(9, 9, 11); // #09090b
-        public static readonly Color Border = Color.FromArgb(24, 24, 27); // #18181b
-        public static readonly Color Accent = Color.FromArgb(255, 255, 255); // #ffffff
-        
-        public static readonly Color TextPrimary = Color.FromArgb(255, 255, 255); // #ffffff
-        public static readonly Color TextSecondary = Color.FromArgb(161, 161, 170); // #a1a1aa
-        public static readonly Color TextMuted = Color.FromArgb(82, 82, 91); // #52525b
+        public static readonly Color Background = Color.FromArgb(29, 30, 32);
+        public static readonly Color Card = Color.FromArgb(38, 40, 43);
+        public static readonly Color Field = Color.FromArgb(50, 53, 57);
+        public static readonly Color Border = Color.FromArgb(68, 72, 78);
+        public static readonly Color Accent = Color.FromArgb(105, 193, 247);
+        public static readonly Color TextPrimary = Color.FromArgb(244, 245, 247);
+        public static readonly Color TextSecondary = Color.FromArgb(193, 198, 205);
+        public static readonly Color TextMuted = Color.FromArgb(157, 165, 175);
+        public static readonly Font FontTitle = new("Segoe UI", 19f, FontStyle.Bold);
+        public static readonly Font FontHeader = new("Segoe UI Semibold", 11f);
+        public static readonly Font FontBody = new("Segoe UI", 10f);
+        public static readonly Font FontMonospace = new("Consolas", 9f);
 
-        public static readonly Font FontTitle = GetFont("Segoe UI", 14f, FontStyle.Regular, new Font("Segoe UI", 14f, FontStyle.Regular));
-        public static readonly Font FontHeader = GetFont("Segoe UI", 10.5f, FontStyle.Regular, new Font("Segoe UI", 10.5f, FontStyle.Regular));
-        public static readonly Font FontBody = GetFont("Segoe UI", 9f, FontStyle.Regular, new Font("Segoe UI", 9f, FontStyle.Regular));
-        public static readonly Font FontMonospace = new Font("Consolas", 9f, FontStyle.Regular);
-
-        private static Font GetFont(string familyName, float size, FontStyle style, Font fallback)
+        internal static Button Button(string caption, EventHandler action, bool quiet = false)
         {
-            try
-            {
-                using (var test = new Font(familyName, size, style))
-                {
-                    if (test.Name.Equals(familyName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return new Font(familyName, size, style);
-                    }
-                }
-            }
-            catch
-            {
-                // Fallback
-            }
-            return fallback;
+            var button = new Button { Text = caption, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(10, 4, 10, 4), Cursor = Cursors.Hand, Margin = new Padding(4) };
+            StyleFlatButton(button, quiet ? Background : Field, TextPrimary, quiet ? null : Border);
+            button.Click += action;
+            return button;
+        }
+
+        internal static Label Label(string text, bool heading = false)
+        {
+            var label = new Label { Text = text, AutoSize = true, Margin = new Padding(0, 4, 0, 6) };
+            StyleLabel(label, heading ? FontHeader : FontBody, heading ? TextPrimary : TextSecondary);
+            return label;
         }
 
         public static void StyleFlatButton(Button btn, Color backColor, Color foreColor, Color? borderColor = null)

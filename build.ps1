@@ -1,13 +1,14 @@
 # build.ps1
-# Build script for Lenovo 24-Zone RGB Controller (WinUI 3 + Rust DLL)
+# Build script for Lenovo 24-Zone RGB Controller (WinForms + Rust DLL)
 
 Write-Host "1/2. Building Rust backend DLL..." -ForegroundColor Cyan
 Push-Location rust-backend
 cargo build --release
 if ($LASTEXITCODE -ne 0) {
+    $rustExitCode = $LASTEXITCODE
     Write-Error "Rust compilation failed!"
     Pop-Location
-    exit $LASTEXITCODE
+    exit $rustExitCode
 }
 Pop-Location
 

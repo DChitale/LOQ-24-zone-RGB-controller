@@ -8,6 +8,15 @@ struct Ripple {
     hue_offset: f32,
 }
 
+impl Ripple {
+    fn color(&self, static_color: Option<Color>, distance: f32, age: f32) -> Color {
+        static_color.unwrap_or_else(|| {
+            let hue = (self.hue_offset + distance * 10.0 + age * 20.0) % 360.0;
+            Color::from_hsv(hue, 1.0, 1.0)
+        })
+    }
+}
+
 pub struct AudioRippleEffect {
     ripples: Vec<Ripple>,
     speed: f32,
@@ -17,10 +26,11 @@ pub struct AudioRippleEffect {
     last_intensity: f32,
     last_ripple_time: f32,
     sensitivity: f32,
+    static_color: Option<Color>,
 }
 
 impl AudioRippleEffect {
-    pub fn new(sampler: AudioSampler, sensitivity: f32, speed: f32, width: f32, lifetime: f32) -> Self {
+    pub fn new(sampler: AudioSampler, sensitivity: f32, speed: f32, width: f32, lifetime: f32, static_color: Option<Color>) -> Self {
         AudioRippleEffect {
             ripples: Vec::new(),
             speed,
@@ -30,6 +40,7 @@ impl AudioRippleEffect {
             last_intensity: 0.0,
             last_ripple_time: -10.0,
             sensitivity,
+            static_color,
         }
     }
 }
@@ -80,8 +91,7 @@ impl Effect for AudioRippleEffect {
                 let ripple_intensity = (wave * 0.5 + 0.5) * envelope * decay;
                 
                 if ripple_intensity > 0.01 {
-                    let hue = (ripple.hue_offset + dist * 10.0 + age * 20.0) % 360.0;
-                    let ripple_color = Color::from_hsv(hue, 1.0, 1.0).scale(ripple_intensity);
+                    let ripple_color = ripple.color(self.static_color, dist, age).scale(ripple_intensity);
                     
                     final_color.r = final_color.r.saturating_add(ripple_color.r);
                     final_color.g = final_color.g.saturating_add(ripple_color.g);
@@ -105,5 +115,19 @@ impl Effect for AudioRippleEffect {
 
     fn name(&self) -> &str {
         "Audio Ripple"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_color_stays_constant_as_the_ripple_moves() {
+        let ripple = Ripple { center: 12.0, start_time: 0.0, hue_offset: 0.0 };
+        let color = Color::new(17, 34, 51);
+        assert_eq!(ripple.color(Some(color), 0.0, 0.0), color);
+        assert_eq!(ripple.color(Some(color), 6.0, 0.5), color);
+        assert_ne!(ripple.color(None, 0.0, 0.0), ripple.color(None, 6.0, 0.5));
     }
 }

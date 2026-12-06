@@ -1,870 +1,557 @@
-#pragma warning disable CS8618
-
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.IO;
-using System.Linq;
 using System.Text.Json;
-using System.Windows.Forms;
 using RGBController.Interop;
 using RGBController.Models;
 using Color = System.Drawing.Color;
 
-namespace RGBController.Controls
+namespace RGBController.Controls;
+
+public sealed class HomePanel : UserControl
 {
-    public class HomePanel : UserControl
+    private const int HomeStackBelow = 440;
+    private readonly MainForm owner;
+    private readonly bool editing;
+    private readonly KeyboardPreview keyboard;
+    private readonly ControlStack configuration;
+    private readonly ControlStack effectControls = new();
+    private readonly Panel configurationScroll = new() { AutoScroll = true, Height = 160, Margin = Padding.Empty };
+    private readonly FlowLayoutPanel savedZones = new() {
+        AutoScroll = true, WrapContents = false, Height = 54, Margin = Padding.Empty,
+        AccessibleName = "Saved zone assignments"
+    };
+    private readonly ListBox assignedZones = new() {
+        AccessibleName = "Assigned zones", BackColor = Theme.Field, ForeColor = Theme.TextPrimary,
+        BorderStyle = BorderStyle.FixedSingle, IntegralHeight = false, HorizontalScrollbar = true,
+        FormattingEnabled = true, Margin = new Padding(0, 0, 0, 6)
+    };
+    private readonly Label emptyAssignments = Theme.Label("No zones assigned yet.");
+    private readonly Button? removeAssignmentButton;
+    private readonly Label selectionHeading = Theme.Label("New zones", true);
+    private readonly TextBox effectName = new() {
+        MaxLength = 64, PlaceholderText = "Name your custom effect", AccessibleName = "Custom effect name",
+        BorderStyle = BorderStyle.None, BackColor = Theme.Field, ForeColor = Theme.TextPrimary, Margin = Padding.Empty
+    };
+    private List<ZoneAssignment> editingGroups = new();
+    private string? editingId;
+    private Button? customButton;
+    private readonly EffectPicker effects;
+    private readonly FlowLayoutPanel chips = new() { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
+    private readonly Label status = Theme.Label("");
+    private List<PresetMetadata> presets = new();
+    private AppSettings settings = new();
+    private Dictionary<string, ParameterValue> values = new();
+    private bool syncing;
+    private readonly ControlStack page = new();
+
+    public HomePanel(MainForm owner, bool editing = false)
     {
-        private List<PresetMetadata> _presets = new();
-        private RgbInterop.FrameCallback? _frameCallback;
-        private Models.Color[] _zoneColors = new Models.Color[24];
-        private AppSettings _settings = new();
-        private string _currentPresetName = string.Empty;
-        private volatile bool _pendingInvalidate = false; // throttle BeginInvoke after sleep/resume
-
-        // UI Controls
-        private FlowLayoutPanel leftFlowPanel;
-        private Panel rightContainerPanel;
-        private KeyboardVisualizer keyboardVisualizer;
-        private Label presetLabel;
-        private ComboBox presetComboBox;
-        private Panel presetCardPanel;
-        private Label selectedPresetHeader;
-        private Label selectedPresetDesc;
-        private FlowLayoutPanel parametersFlowPanel;
-        private Label emptyStateText;
-        private ToolTip zoneToolTip;
-        private MainForm parentForm;
-
-        public HomePanel(MainForm parent)
-        {
-            this.parentForm = parent;
-            this.AutoScaleMode = AutoScaleMode.Inherit; // Inherit auto-scaling from parent form
-            InitializeComponent();
-            ApplyTheme();
-
-            // Initialize color buffer
-            for (int i = 0; i < 24; i++)
+        this.owner = owner;
+        this.editing = editing;
+        AutoScroll = editing;
+        BackColor = Theme.Background;
+        Font = Theme.FontBody;
+        Padding = new Padding(28, 0, 28, 20);
+        keyboard = new KeyboardPreview(editing);
+        effects = new EffectPicker(editing ? null : RemoveCustomEffect);
+        configuration = new ControlStack();
+        if (editing) {
+            page.Append(Theme.Label("Custom Effect", true));
+            keyboard.SelectionChanged += RefreshSelection;
+            assignedZones.Format += (_, e) =>
             {
-                _zoneColors[i] = Models.Color.Black;
-            }
-
-            // Bind hotkey cycle event
-            parentForm.OnPresetCycled += ParentForm_OnPresetCycled;
-
-            this.Load += HomePanel_Load;
-            this.HandleDestroyed += HomePanel_HandleDestroyed;
-        }
-
-        private void InitializeComponent()
-        {
-            this.leftFlowPanel = new FlowLayoutPanel();
-            this.rightContainerPanel = new Panel();
-            this.keyboardVisualizer = new KeyboardVisualizer(this);
-            this.presetLabel = new Label();
-            this.presetComboBox = new ComboBox();
-            this.presetCardPanel = new Panel();
-            this.selectedPresetHeader = new Label();
-            this.selectedPresetDesc = new Label();
-            this.parametersFlowPanel = new FlowLayoutPanel();
-            this.emptyStateText = new Label();
-            this.zoneToolTip = new ToolTip();
-
-            this.SuspendLayout();
-            this.leftFlowPanel.SuspendLayout();
-            this.rightContainerPanel.SuspendLayout();
-
-            // 
-            // leftFlowPanel
-            // 
-            this.leftFlowPanel.Dock = DockStyle.Left;
-            this.leftFlowPanel.Width = 532;
-            this.leftFlowPanel.FlowDirection = FlowDirection.TopDown;
-            this.leftFlowPanel.WrapContents = false;
-            this.leftFlowPanel.Padding = new Padding(16, 16, 16, 16);
-            this.leftFlowPanel.Name = "leftFlowPanel";
-
-            // 
-            // rightContainerPanel
-            // 
-            this.rightContainerPanel.Dock = DockStyle.Fill;
-            this.rightContainerPanel.Padding = new Padding(0, 16, 16, 16);
-            this.rightContainerPanel.Name = "rightContainerPanel";
-
-            // 
-            // keyboardVisualizer
-            // 
-            this.keyboardVisualizer.Margin = new Padding(0, 0, 0, 16);
-            this.keyboardVisualizer.Name = "keyboardVisualizer";
-            this.keyboardVisualizer.Size = new Size(500, 220);
-            this.keyboardVisualizer.TabIndex = 0;
-
-            // 
-            // presetLabel
-            // 
-            this.presetLabel.AutoSize = true;
-            this.presetLabel.Margin = new Padding(0, 16, 0, 4);
-            this.presetLabel.Name = "presetLabel";
-            this.presetLabel.Size = new Size(500, 20);
-            this.presetLabel.Text = "ACTIVE LIGHTING PRESET";
-            this.presetLabel.TextAlign = ContentAlignment.MiddleLeft;
-
-            // 
-            // presetComboBox
-            // 
-            this.presetComboBox.Margin = new Padding(0, 4, 0, 0);
-            this.presetComboBox.Name = "presetComboBox";
-            this.presetComboBox.Size = new Size(500, 30);
-            this.presetComboBox.ItemHeight = 24;
-            this.presetComboBox.TabIndex = 1;
-            this.presetComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            this.presetComboBox.DrawMode = DrawMode.OwnerDrawFixed;
-            this.presetComboBox.DrawItem += PresetComboBox_DrawItem;
-            this.presetComboBox.SelectedIndexChanged += PresetComboBox_SelectedIndexChanged;
-
-            // 
-            // presetCardPanel
-            // 
-            this.presetCardPanel.Dock = DockStyle.Fill;
-            this.presetCardPanel.BorderStyle = BorderStyle.FixedSingle;
-            this.presetCardPanel.Controls.Add(this.emptyStateText);
-            this.presetCardPanel.Controls.Add(this.parametersFlowPanel);
-            this.presetCardPanel.Controls.Add(this.selectedPresetDesc);
-            this.presetCardPanel.Controls.Add(this.selectedPresetHeader);
-            this.presetCardPanel.Location = new Point(0, 0);
-            this.presetCardPanel.Name = "presetCardPanel";
-            this.presetCardPanel.Size = new Size(332, 572);
-            this.presetCardPanel.TabIndex = 2;
-
-            // 
-            // selectedPresetHeader
-            // 
-            this.selectedPresetHeader.AutoSize = true;
-            this.selectedPresetHeader.Location = new Point(16, 16);
-            this.selectedPresetHeader.Name = "selectedPresetHeader";
-            this.selectedPresetHeader.Size = new Size(74, 15);
-            this.selectedPresetHeader.Text = "Preset Name";
-            this.selectedPresetHeader.Visible = false;
-
-            // 
-            // selectedPresetDesc
-            // 
-            this.selectedPresetDesc.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            this.selectedPresetDesc.Location = new Point(16, 36);
-            this.selectedPresetDesc.Name = "selectedPresetDesc";
-            this.selectedPresetDesc.Size = new Size(300, 36);
-            this.selectedPresetDesc.Text = "Preset Description";
-            this.selectedPresetDesc.Visible = false;
-
-            // 
-            // parametersFlowPanel
-            // 
-            this.parametersFlowPanel.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            this.parametersFlowPanel.FlowDirection = FlowDirection.TopDown;
-            this.parametersFlowPanel.WrapContents = false;
-            this.parametersFlowPanel.AutoScroll = true;
-            this.parametersFlowPanel.Location = new Point(16, 80);
-            this.parametersFlowPanel.Name = "parametersFlowPanel";
-            this.parametersFlowPanel.Size = new Size(300, 476);
-            this.parametersFlowPanel.TabIndex = 4;
-            this.parametersFlowPanel.SizeChanged += (s, e) =>
-            {
-                int targetWidth = Math.Max(260, parametersFlowPanel.ClientSize.Width - 16);
-                foreach (Control ctrl in parametersFlowPanel.Controls)
-                {
-                    if (ctrl is Panel container)
-                    {
-                        container.Width = targetWidth;
-                        foreach (Control child in container.Controls)
-                        {
-                            if (child is TrackBar tb && child.Name == "trackBar")
-                            {
-                                tb.Width = targetWidth;
-                            }
-                            else if (child is Label lbl && child.Name == "valLabel")
-                            {
-                                lbl.Location = new Point(targetWidth - lbl.Width, lbl.Top);
-                            }
-                            else if (child is Label lblHex && child.Name == "hexLabel")
-                            {
-                                lblHex.Location = new Point(targetWidth - 130, lblHex.Top);
-                            }
-                            else if (child is Button btn && child.Name == "pickerButton")
-                            {
-                                btn.Location = new Point(targetWidth - btn.Width, btn.Top);
-                            }
-                        }
-                    }
-                }
+                if (e.ListItem is ZoneAssignment group) e.Value = DescribeAssignment(group);
             };
-
-            // 
-            // emptyStateText
-            // 
-            this.emptyStateText.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            this.emptyStateText.Location = new Point(16, 80);
-            this.emptyStateText.Name = "emptyStateText";
-            this.emptyStateText.Size = new Size(300, 476);
-            this.emptyStateText.Text = "SELECT A PRESET TO TWEAK PARAMETERS";
-            this.emptyStateText.TextAlign = ContentAlignment.MiddleCenter;
-
-            // Add controls to leftFlowPanel
-            this.leftFlowPanel.Controls.Add(this.keyboardVisualizer);
-            this.leftFlowPanel.Controls.Add(this.presetLabel);
-            this.leftFlowPanel.Controls.Add(this.presetComboBox);
-
-            // Add controls to rightContainerPanel
-            this.rightContainerPanel.Controls.Add(this.presetCardPanel);
-
-            // 
-            // HomePanel
-            // 
-            this.BackColor = Color.FromArgb(5, 5, 5);
-            this.Controls.Add(this.rightContainerPanel);
-            this.Controls.Add(this.leftFlowPanel);
-            this.Name = "HomePanel";
-            this.Size = new Size(880, 604);
-
-            this.leftFlowPanel.ResumeLayout(false);
-            this.leftFlowPanel.PerformLayout();
-            this.rightContainerPanel.ResumeLayout(false);
-            this.presetCardPanel.ResumeLayout(false);
-            this.presetCardPanel.PerformLayout();
-            this.ResumeLayout(false);
-        }
-
-        private void ApplyTheme()
-        {
-            this.BackColor = Theme.Background;
-            this.presetCardPanel.BackColor = Theme.Card;
-            this.presetCardPanel.ForeColor = Theme.TextPrimary;
-
-            Theme.StyleLabel(this.presetLabel, Theme.FontHeader, Theme.TextSecondary);
-            this.presetComboBox.BackColor = Theme.Card;
-            this.presetComboBox.ForeColor = Theme.TextSecondary;
-            this.presetComboBox.Font = Theme.FontMonospace;
-            this.presetComboBox.FlatStyle = FlatStyle.Flat;
-
-            Theme.StyleLabel(this.selectedPresetHeader, Theme.FontHeader, Theme.TextPrimary);
-            Theme.StyleLabel(this.selectedPresetDesc, Theme.FontMonospace, Theme.TextMuted);
-            Theme.StyleLabel(this.emptyStateText, Theme.FontMonospace, Theme.TextSecondary);
-
-            // Add thin custom border to card
-            this.presetCardPanel.Paint += (s, e) =>
+            assignedZones.SelectedIndexChanged += (_, _) =>
             {
-                using (var pen = new Pen(Theme.Border, 1))
-                {
-                    e.Graphics.DrawRectangle(pen, 0, 0, presetCardPanel.Width - 1, presetCardPanel.Height - 1);
-                }
+                if (!syncing && assignedZones.SelectedItem is ZoneAssignment group)
+                    keyboard.SelectZones(group.Zones);
             };
         }
-
-        private void HomePanel_Load(object? sender, EventArgs e)
+        page.Append(keyboard);
+        if (!editing) page.Append(savedZones);
+        if (editing)
         {
-            LoadSettings();
-            LoadPresets();
-            SetupFrameCallback();
+            effectControls.Append(selectionHeading);
+            effectControls.Append(chips);
+        }
+        effectControls.Append(Theme.Label(editing ? "Lighting effect" : "Effect", true));
+        effects.AccessibleName = "Lighting effect";
+        effectControls.Append(effects);
+        if (!editing)
+        {
+            var custom = customButton = Theme.Button("Make custom effect  →", (_, _) => owner.SwitchToPanel("Custom"), quiet: true);
+            custom.TextAlign = ContentAlignment.MiddleLeft;
+            custom.Padding = Padding.Empty;
+            custom.Margin = new Padding(0, 2, 0, 4);
+            effectControls.Append(custom);
+            int brightness = (int)Math.Round(RgbInterop.rgb_get_brightness() * 100);
+            effectControls.Append(new ValueSlider("Brightness", 100, brightness, value => {
+                if (RgbInterop.rgb_set_brightness(value / 100f) == 0) Report("Brightness could not be saved.");
+            }));
+        }
+        configuration.BackColor = Theme.Card;
+        configurationScroll.BackColor = Theme.Card;
+        configurationScroll.AccessibleName = "Effect configuration";
+        configurationScroll.Controls.Add(configuration);
+        if (editing)
+        {
+            var editor = new ControlStack(true);
+            var naming = new TableLayoutPanel { Height = 44, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
+            naming.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            naming.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            naming.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            naming.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var nameField = new TableLayoutPanel {
+                ColumnCount = 1, RowCount = 1, Dock = DockStyle.Fill, BackColor = Theme.Field,
+                BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(8, 0, 8, 0),
+                Margin = new Padding(0, 4, 4, 4), Cursor = Cursors.IBeam
+            };
+            nameField.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            nameField.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            effectName.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            nameField.Controls.Add(effectName, 0, 0);
+            nameField.Click += (_, _) => effectName.Focus();
+            naming.Controls.Add(nameField, 0, 0);
+            naming.Controls.Add(Theme.Button("Save effect", (_, _) => SaveNamedEffect()), 1, 0);
+            naming.Controls.Add(Theme.Button("New effect", (_, _) => SetEditingEffect(null, new())), 2, 0);
+            foreach (Button button in naming.Controls.OfType<Button>()) button.Dock = DockStyle.Fill;
+            editor.Append(Theme.Label("Effect name", true));
+            editor.Append(naming);
+            effectName.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode != Keys.Enter) return;
+                e.SuppressKeyPress = true;
+                SaveNamedEffect();
+            };
+            var assignments = new ControlStack { BackColor = Theme.Card };
+            assignments.Append(Theme.Label("Assigned zones", true));
+            assignments.Append(emptyAssignments);
+            assignments.Append(assignedZones);
+            removeAssignmentButton = Theme.Button("Remove assignment", (_, _) => RemoveAssignment());
+            removeAssignmentButton.Visible = false;
+            removeAssignmentButton.Margin = new Padding(0, 0, 0, 6);
+            assignments.Append(removeAssignmentButton);
+            effectControls.BackColor = Theme.Card;
+            effectControls.Append(configurationScroll);
+            editor.Append(new ResponsiveColumns(assignments, effectControls, 44, 520) { BackColor = Theme.Card });
+            page.Append(editor);
+        }
+        else
+        {
+            var configurationCard = new ControlStack(true);
+            configurationCard.Append(Theme.Label("Effect configuration", true));
+            configurationCard.Append(configurationScroll);
+            page.Append(new ResponsiveColumns(effectControls, configurationCard, 42, HomeStackBelow));
+        }
+        status.Visible = false;
+        page.Append(status);
+        Controls.Add(page);
+        effects.SelectionChangeCommitted += (_, _) => ChooseEffect();
+        SizeChanged += (_, _) => SizePreview();
+        SizePreview();
+        ReloadPresetData();
+    }
+
+    private void SizePreview()
+    {
+        int width = Math.Max(1, ClientSize.Width - Padding.Horizontal);
+        int preferredPreview = Math.Max(LogicalToDeviceUnits(48), (int)Math.Min(width * .36, ClientSize.Height * .57));
+        if (editing)
+        {
+            keyboard.Height = Math.Min(preferredPreview, LogicalToDeviceUnits(295));
+            configurationScroll.Height = Math.Clamp(configuration.GetPreferredSize(Size.Empty).Height,
+                LogicalToDeviceUnits(48), LogicalToDeviceUnits(230));
+            return;
         }
 
-        private void HomePanel_HandleDestroyed(object? sender, EventArgs e)
+        bool narrow = width < LogicalToDeviceUnits(HomeStackBelow);
+        int leftHeight = effectControls.GetPreferredSize(new Size(width, 0)).Height;
+        int zonesHeight = savedZones.Controls.Count > 0 ? savedZones.Height + savedZones.Margin.Vertical : 0;
+        int reserved = Padding.Vertical + keyboard.Margin.Vertical + zonesHeight + LogicalToDeviceUnits(62);
+        if (status.Text.Length != 0) reserved += status.GetPreferredSize(Size.Empty).Height + status.Margin.Vertical;
+        int stacked = narrow ? leftHeight + LogicalToDeviceUnits(12) : 0;
+        int available = ClientSize.Height - reserved - stacked;
+        int target = Math.Clamp(preferredPreview, LogicalToDeviceUnits(40),
+            Math.Max(LogicalToDeviceUnits(40), available - LogicalToDeviceUnits(56)));
+        keyboard.Height = Math.Min(target, LogicalToDeviceUnits(435));
+        int parameterHeight = configuration.GetPreferredSize(Size.Empty).Height;
+        configurationScroll.Height = Math.Max(LogicalToDeviceUnits(36), Math.Min(parameterHeight, available - keyboard.Height));
+    }
+
+    private void LoadSettings()
+    {
+        try { settings = JsonSerializer.Deserialize<AppSettings>(RgbInterop.GetSettings()) ?? new(); }
+        catch (JsonException) { Report("Could not read the saved settings."); }
+    }
+
+    private void LoadPresets()
+    {
+        presets = JsonSerializer.Deserialize<List<PresetMetadata>>(RgbInterop.GetPresetMetadata()) ?? new();
+        effects.Items.Clear();
+        effects.Items.AddRange(presets.Where(p => !editing || !SavedCustomEffect.IsCustom(p.Name)));
+    }
+
+    public void OpenEditor()
+    {
+        LoadSettings();
+        LoadPresets();
+        string id = SettingsManager.GetActivePreset();
+        var selected = settings.CustomEffects.Find(effect => effect.Id == id);
+        SetEditingEffect(selected, selected?.Groups ?? (id == SavedCustomEffect.DraftId ? settings.CustomZones : new()));
+    }
+
+    private void SetEditingEffect(SavedCustomEffect? profile, List<ZoneAssignment> groups)
+    {
+        editingId = profile?.Id;
+        effectName.Text = profile?.Name ?? "";
+        editingGroups = groups.Where(group => group.Zones.Count > 0).OrderBy(group => group.Zones.Min()).ToList();
+        keyboard.PreviewActive = groups.Count > 0;
+        ClearStatus();
+        RefreshAssignments();
+        keyboard.SelectZones(editingGroups.FirstOrDefault()?.Zones ?? Enumerable.Empty<int>());
+    }
+
+    private void SaveNamedEffect()
+    {
+        if (string.IsNullOrWhiteSpace(effectName.Text))
         {
-            parentForm.OnPresetCycled -= ParentForm_OnPresetCycled;
-            try
-            {
-                RgbInterop.rgb_start_frame_callback(null);
-            }
-            catch { }
+            Report("Enter a name for this custom effect.");
+            effectName.Focus();
+            return;
+        }
+        if (editingGroups.Count == 0)
+        {
+            Report("Assign an effect to at least one zone before saving.");
+            return;
+        }
+        var profile = new SavedCustomEffect {
+            Id = editingId ?? SavedCustomEffect.SavedPrefix + Guid.NewGuid().ToString("N"),
+            Name = effectName.Text.Trim(), Groups = editingGroups
+        };
+        string result = RgbInterop.SaveCustomEffect(JsonSerializer.Serialize(profile));
+        if (result != profile.Id) { Report(result); return; }
+        editingId = profile.Id;
+        effectName.Text = profile.Name;
+        SettingsManager.SaveActivePreset(profile.Id);
+        Report($"Saved {profile.Name}.");
+    }
+
+    public void ReloadPresetData(bool activate = false)
+    {
+        if (editing) { RefreshSelection(); return; }
+        LoadSettings();
+        LoadPresets();
+        string id = SettingsManager.GetActivePreset();
+        var selected = presets.FirstOrDefault(p => p.Name.Equals(id, StringComparison.OrdinalIgnoreCase))
+            ?? presets.FirstOrDefault(p => p.Name.Equals("staticColor", StringComparison.OrdinalIgnoreCase));
+        effects.SelectedItem = selected;
+        ShowParameters(selected, PresetValues(selected));
+        ShowSavedZones(selected);
+        if (activate && selected != null && !Apply(selected) && SavedCustomEffect.IsCustom(selected.Name))
+        {
+            var fallback = presets.FirstOrDefault(p => p.Name.Equals("staticColor", StringComparison.OrdinalIgnoreCase));
+            if (fallback == null) return;
+            string error = status.Text;
+            effects.SelectedItem = fallback;
+            ShowParameters(fallback, PresetValues(fallback));
+            if (Apply(fallback)) Report(error);
+        }
+    }
+
+    private void RemoveCustomEffect()
+    {
+        if (effects.SelectedItem is not { } preset || !SavedCustomEffect.IsCustom(preset.Name)) return;
+        if (MessageBox.Show(this, $"Remove “{preset.DisplayName}”?", "Remove custom effect",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        string activeId = RgbInterop.RemoveCustomEffect(preset.Name);
+        if (activeId.StartsWith("Error", StringComparison.Ordinal))
+        {
+            Report(activeId);
+            return;
         }
 
-        private void ParentForm_OnPresetCycled()
-        {
-            // Sync settings and reload
-            LoadSettings();
-            
-            // Check currently active preset in SettingsManager
-            string activePreset = SettingsManager.GetActivePreset();
-            SelectPresetByName(activePreset);
-        }
+        if (activeId.Length > 0) SettingsManager.SaveActivePreset(activeId);
+        ReloadPresetData();
+        effects.Focus();
+        Report($"Removed {preset.DisplayName}.");
+    }
 
-        public void ReloadPresetData()
+    private void ShowSavedZones(PresetMetadata? preset)
+    {
+        DisposeChildren(savedZones);
+        bool custom = preset != null && SavedCustomEffect.IsCustom(preset.Name);
+        if (customButton != null) customButton.Text = custom ? "Edit custom effect  →" : "Make custom effect  →";
+        var groups = preset?.Name == SavedCustomEffect.DraftId ? settings.CustomZones :
+            settings.CustomEffects.Find(effect => effect.Id == preset?.Name)?.Groups;
+        if (groups != null)
         {
-            LoadSettings();
-            LoadPresets();
-        }
-
-        private void LoadSettings()
-        {
-            try
+            foreach (var group in groups.Where(group => group.Zones.Count > 0).OrderBy(group => group.Zones.Min()))
             {
-                string json = RgbInterop.GetSettings();
-                if (!string.IsNullOrEmpty(json))
-                {
-                    var s = JsonSerializer.Deserialize<AppSettings>(json);
-                    if (s != null)
-                    {
-                        _settings = s;
-                    }
-                }
-            }
-            catch { }
-        }
-
-        private void LoadPresets()
-        {
-            try
-            {
-                string json = RgbInterop.GetPresetMetadata();
-                var data = JsonSerializer.Deserialize<List<PresetMetadata>>(json);
-                if (data != null)
-                {
-                    _presets = data;
-                    
-                    presetComboBox.SelectedIndexChanged -= PresetComboBox_SelectedIndexChanged;
-                    presetComboBox.Items.Clear();
-
-                    foreach (var preset in _presets)
-                    {
-                        presetComboBox.Items.Add(preset);
-                    }
-
-                    presetComboBox.SelectedIndexChanged += PresetComboBox_SelectedIndexChanged;
-
-                    // Restore saved preset from local storage
-                    string savedPreset = SettingsManager.GetActivePreset();
-                    SelectPresetByName(savedPreset);
-                }
-            }
-            catch { }
-        }
-
-        private void SelectPresetByName(string presetName)
-        {
-            var preset = _presets.FirstOrDefault(p => p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase));
-            if (preset == null) return;
-
-            // Sync ComboBox selection without triggering loop
-            presetComboBox.SelectedIndexChanged -= PresetComboBox_SelectedIndexChanged;
-            try
-            {
-                for (int i = 0; i < presetComboBox.Items.Count; i++)
-                {
-                    if (presetComboBox.Items[i] is PresetMetadata p && p.Name.Equals(presetName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        presetComboBox.SelectedIndex = i;
-                        break;
-                    }
-                }
-            }
-            finally
-            {
-                presetComboBox.SelectedIndexChanged += PresetComboBox_SelectedIndexChanged;
-            }
-
-            SelectPreset(preset);
-        }
-
-        private void PresetComboBox_SelectedIndexChanged(object? sender, EventArgs e)
-        {
-            if (presetComboBox.SelectedItem is PresetMetadata preset)
-            {
-                if (_currentPresetName != preset.Name)
-                {
-                    SelectPresetByName(preset.Name);
-                    OsdPopup.Show(preset.DisplayName, parentForm);
-                }
+                var chip = Theme.Label(DescribeAssignment(group));
+                chip.UseMnemonic = false;
+                chip.BackColor = Theme.Field;
+                chip.Padding = new Padding(10, 5, 10, 5);
+                chip.Margin = new Padding(0, 0, 8, 0);
+                savedZones.Controls.Add(chip);
             }
         }
+        savedZones.Visible = savedZones.Controls.Count > 0;
+        SizePreview();
+    }
 
-        private void PresetComboBox_DrawItem(object? sender, DrawItemEventArgs e)
+    private string DescribeAssignment(ZoneAssignment group)
+    {
+        string name = presets.Find(p => p.Name.Equals(group.Name, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? group.Name;
+        return $"{FormatZones(group.Zones)}  ·  {name}";
+    }
+
+    private static string FormatZones(List<int> zones)
+    {
+        var order = zones.Order().ToArray();
+        var ranges = new List<string>();
+        for (int i = 0; i < order.Length; i++)
         {
-            if (e.Index < 0) return;
-
-            var combo = (ComboBox)sender!;
-            var item = combo.Items[e.Index] as PresetMetadata;
-            if (item == null) return;
-
-            bool isSelected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-            Color bg = isSelected ? Color.FromArgb(24, 24, 27) : Theme.Card;
-            Color fg = isSelected ? Theme.TextPrimary : Theme.TextSecondary;
-
-            using (var brushBg = new SolidBrush(bg))
-            using (var brushFg = new SolidBrush(fg))
-            {
-                e.Graphics.FillRectangle(brushBg, e.Bounds);
-                
-                string text = item.DisplayName.ToUpperInvariant();
-                var sf = new StringFormat
-                {
-                    LineAlignment = StringAlignment.Center,
-                    Alignment = StringAlignment.Near
-                };
-                
-                var textRect = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Width - 12, e.Bounds.Height);
-                e.Graphics.DrawString(text, Theme.FontMonospace, brushFg, textRect, sf);
-            }
-
-            using (var pen = new Pen(Theme.Border, 1))
-            {
-                e.Graphics.DrawRectangle(pen, e.Bounds.X, e.Bounds.Y, e.Bounds.Width - 1, e.Bounds.Height - 1);
-            }
+            int first = order[i] + 1;
+            while (i + 1 < order.Length && order[i + 1] == order[i] + 1) i++;
+            int last = order[i] + 1;
+            ranges.Add(first == last ? first.ToString() : $"{first}–{last}");
         }
+        return (zones.Count == 1 ? "Zone " : "Zones ") + string.Join(", ", ranges);
+    }
 
-        private void SetupFrameCallback()
+    private Dictionary<string, ParameterValue> PresetValues(PresetMetadata? preset) =>
+        preset != null && settings.PresetTweaks.TryGetValue(preset.Name, out var saved) ? new(saved) : new();
+
+    private void ChooseEffect()
+    {
+        if (syncing || effects.SelectedItem is not PresetMetadata preset) return;
+        ShowParameters(preset, editing ? new() : PresetValues(preset));
+        if (Apply(preset) && !editing) OsdPopup.Show(preset.DisplayName, owner);
+    }
+
+    private void RefreshAssignments()
+    {
+        keyboard.SetAssignedZones(editingGroups.SelectMany(group => group.Zones));
+        syncing = true;
+        assignedZones.BeginUpdate();
+        try
         {
-            try
-            {
-                _frameCallback = OnNewFrame;
-                RgbInterop.rgb_start_frame_callback(_frameCallback);
-            }
-            catch { }
+            assignedZones.Items.Clear();
+            assignedZones.Items.AddRange(editingGroups.OrderBy(group => group.Zones.Min()).ToArray());
+            assignedZones.Height = Math.Clamp(editingGroups.Count, 2, 7) * assignedZones.ItemHeight + LogicalToDeviceUnits(4);
+            assignedZones.Visible = editingGroups.Count > 0;
+            emptyAssignments.Visible = editingGroups.Count == 0;
+            if (removeAssignmentButton != null) removeAssignmentButton.Visible = editingGroups.Count > 0;
+            SyncAssignmentSelection();
         }
-
-        private void OnNewFrame(IntPtr buffer, int len)
+        finally
         {
-            if (len >= 24 && buffer != IntPtr.Zero)
-            {
-                unsafe
-                {
-                    var ptr = (Models.Color*)buffer;
-                    for (int i = 0; i < 24; i++)
-                    {
-                        _zoneColors[i] = ptr[i];
-                    }
-                }
-
-                // Invalidate keyboard underglow on UI thread.
-                // Throttle: skip if we already have a pending invalidate queued,
-                // which prevents flooding the UI thread after sleep/resume.
-                if (this.IsDisposed || !this.IsHandleCreated) return;
-
-                if (this.InvokeRequired)
-                {
-                    if (!_pendingInvalidate)
-                    {
-                        _pendingInvalidate = true;
-                        try
-                        {
-                            this.BeginInvoke(new Action(() =>
-                            {
-                                _pendingInvalidate = false;
-                                if (!this.IsDisposed && this.IsHandleCreated)
-                                {
-                                    this.keyboardVisualizer.Invalidate();
-                                }
-                            }));
-                        }
-                        catch
-                        {
-                            _pendingInvalidate = false;
-                        }
-                    }
-                }
-                else
-                {
-                    this.keyboardVisualizer.Invalidate();
-                }
-            }
+            assignedZones.EndUpdate();
+            syncing = false;
         }
+    }
 
-        private void SelectPreset(PresetMetadata preset)
-        {
-            _currentPresetName = preset.Name;
-            
-            // Save to SettingsManager
-            SettingsManager.SaveActivePreset(preset.Name);
+    private void SyncAssignmentSelection()
+    {
+        assignedZones.SelectedItem = editingGroups.FirstOrDefault(group => keyboard.Selection.SetEquals(group.Zones));
+        if (removeAssignmentButton != null) removeAssignmentButton.Enabled = assignedZones.SelectedItem is ZoneAssignment;
+        selectionHeading.Text = keyboard.Selection.Any(keyboard.IsAssigned) ? "Selected zones" : "New zones";
+    }
 
-            // Load preset tweaks from settings
-            Dictionary<string, ParameterValue> tweaks = new();
-            if (_settings.PresetTweaks != null && _settings.PresetTweaks.TryGetValue(preset.Name, out var presetTweak))
-            {
-                tweaks = presetTweak;
+    private void RemoveAssignment()
+    {
+        if (assignedZones.SelectedItem is not ZoneAssignment assignment) return;
+        if (!ApplyCustomLayout(editingGroups.Where(group => group != assignment).ToList())) return;
+        keyboard.SelectZones(Array.Empty<int>());
+        keyboard.Focus();
+    }
+
+    private void RefreshSelection()
+    {
+        syncing = true;
+        try {
+            SyncAssignmentSelection();
+            DisposeChildren(chips);
+            var zones = keyboard.Selection.ToArray();
+            if (zones.Length == 0) chips.Controls.Add(Theme.Label("Drag across the keyboard to select zones"));
+            for (int i = 0; i < zones.Length; i++) {
+                int first = zones[i];
+                while (i + 1 < zones.Length && zones[i + 1] == zones[i] + 1) i++;
+                int last = zones[i];
+                string range = first == last ? $"Zone {first + 1}" : $"Zones {first + 1}–{last + 1}";
+                var chip = Theme.Button(range + "  ×", (_, _) =>
+                    keyboard.SelectZones(keyboard.Selection.Where(z => z < first || z > last)));
+                chip.AccessibleName = "Deselect " + range;
+                chips.Controls.Add(chip);
             }
+            var group = editingGroups.FirstOrDefault(g => zones.Length > 0 && zones.All(g.Zones.Contains));
+            var preset = presets.FirstOrDefault(p => p.Name.Equals(group?.Name, StringComparison.OrdinalIgnoreCase));
+            effects.Enabled = zones.Length > 0;
+            effects.SelectedItem = preset;
+            ShowParameters(preset, group == null ? new() : new(group.Parameters));
+        } finally { syncing = false; }
+    }
 
-            var configParameters = new Dictionary<string, ParameterValue>();
+    private static void DisposeChildren(Control parent)
+    {
+        while (parent.Controls.Count > 0) parent.Controls[0].Dispose();
+    }
 
-            // Setup dynamic parameter list
-            emptyStateText.Visible = false;
-            selectedPresetHeader.Text = preset.DisplayName.ToUpperInvariant();
-            selectedPresetHeader.Visible = true;
-            selectedPresetDesc.Text = preset.Description.ToUpperInvariant();
-            selectedPresetDesc.Visible = true;
-
-            parametersFlowPanel.Controls.Clear();
-
-            foreach (var param in preset.Parameters)
-            {
-                if (param.ParamType.Type == "Float")
-                {
-                    float currentVal = param.Default;
-                    if (tweaks.TryGetValue(param.Name, out var tweakVal) && tweakVal.Type == "Float")
-                    {
-                        currentVal = tweakVal.FloatValue;
-                        configParameters[param.Name] = tweakVal;
-                    }
+    private void ShowParameters(PresetMetadata? preset, Dictionary<string, ParameterValue> parameters)
+    {
+        values = parameters;
+        configuration.SuspendLayout();
+        try {
+            DisposeChildren(configuration);
+            configuration.RowStyles.Clear();
+            configuration.RowCount = 0;
+            if (preset == null || preset.Parameters.Count == 0) {
+                string hint = preset == null ? "Select zones and choose an effect." :
+                    SavedCustomEffect.IsCustom(preset.Name) ? "Open the custom editor to change zone assignments." : "This effect has no adjustable parameters.";
+                configuration.Append(Theme.Label(hint));
+                return;
+            }
+            foreach (var parameter in preset.Parameters) {
+                values.TryGetValue(parameter.Name, out var saved);
+                if (parameter.ParamType.Type is "Color" or "ColorMode") {
+                    var color = saved?.ColorValue ?? new Models.Color(parameter.ParamType.R ?? 0,
+                        parameter.ParamType.G ?? 0, parameter.ParamType.B ?? 0);
+                    var previewColor = Color.FromArgb(color.r, color.g, color.b);
+                    if (parameter.ParamType.Type == "ColorMode")
+                        AddColorMode(preset, parameter, previewColor, saved?.IsRainbow ?? true);
                     else
                     {
-                        configParameters[param.Name] = ParameterValue.CreateFloat(param.Default);
+                        values[parameter.Name] = ParameterValue.CreateColor(color.r, color.g, color.b);
+                        configuration.Append(ColorButton(parameter.Label, previewColor, selected => {
+                            values[parameter.Name] = ParameterValue.CreateColor(selected.R, selected.G, selected.B);
+                            Apply(preset);
+                        }));
                     }
-
-                    CreateFloatControl(param, currentVal);
-                }
-                else if (param.ParamType.Type == "Color")
-                {
-                    Models.Color currentVal = new Models.Color(
-                        param.ParamType.R ?? 255,
-                        param.ParamType.G ?? 0,
-                        param.ParamType.B ?? 0
-                    );
-
-                    if (tweaks.TryGetValue(param.Name, out var tweakVal) && tweakVal.Type == "Color")
-                    {
-                        currentVal = tweakVal.ColorValue;
-                        configParameters[param.Name] = tweakVal;
-                    }
-                    else
-                    {
-                        configParameters[param.Name] = ParameterValue.CreateColor(currentVal.r, currentVal.g, currentVal.b);
-                    }
-
-                    CreateColorControl(param, currentVal);
+                } else {
+                    float current = Math.Clamp(saved?.FloatValue ?? parameter.Default, parameter.Min, parameter.Max);
+                    values[parameter.Name] = ParameterValue.CreateFloat(current);
+                    float step = Math.Max(.0001f, parameter.Step);
+                    int steps = Math.Max(1, (int)Math.Ceiling((parameter.Max - parameter.Min) / step - .00001));
+                    int index = (int)Math.Round((current - parameter.Min) / step);
+                    var slider = new ValueSlider(parameter.Label, steps, index, n => {
+                        values[parameter.Name] = ParameterValue.CreateFloat(Math.Min(parameter.Max, parameter.Min + step * n));
+                        Apply(preset);
+                    });
+                    configuration.Append(slider);
                 }
             }
-
-            // Sync preset load to Rust backend
-            try
-            {
-                string paramsJson = JsonSerializer.Serialize(configParameters);
-                RgbInterop.SetPreset(preset.Name, paramsJson);
-            }
-            catch { }
-        }
-
-        private void CreateFloatControl(ParameterConfig param, float currentValue)
+        } finally
         {
-            int targetWidth = Math.Max(260, parametersFlowPanel.ClientSize.Width - 16);
-            var container = new Panel
-            {
-                Width = targetWidth,
-                Height = 60,
-                Margin = new Padding(0, 4, 0, 8)
-            };
-
-            var label = new Label
-            {
-                Text = param.Label.ToUpperInvariant(),
-                Location = new Point(0, 0),
-                Size = new Size(targetWidth - 100, 20),
-                TextAlign = ContentAlignment.MiddleLeft
-            };
-            Theme.StyleLabel(label, Theme.FontMonospace, Theme.TextSecondary);
-
-            var valLabel = new Label
-            {
-                Name = "valLabel",
-                Text = param.Min == param.Max ? "FIXED" : $"{CalculatePercentage(currentValue, param.Min, param.Max)}%",
-                Location = new Point(targetWidth - 90, 0),
-                Size = new Size(90, 20),
-                TextAlign = ContentAlignment.MiddleRight
-            };
-            Theme.StyleLabel(valLabel, Theme.FontMonospace, Theme.TextSecondary);
-
-            var trackBar = new TrackBar
-            {
-                Name = "trackBar",
-                Minimum = 0,
-                Location = new Point(0, 20),
-                Size = new Size(targetWidth, 45),
-                TickStyle = TickStyle.None,
-                BackColor = Theme.Card
-            };
-
-            // Map floats using steps
-            float range = param.Max - param.Min;
-            int steps = range > 0 && param.Step > 0 ? (int)Math.Round(range / param.Step) : 1;
-            trackBar.Maximum = steps;
-
-            int currentStep = range > 0 && param.Step > 0 ? (int)Math.Round((currentValue - param.Min) / param.Step) : 0;
-            trackBar.Value = Math.Clamp(currentStep, 0, steps);
-
-            trackBar.Scroll += (s, e) =>
-            {
-                float newVal = param.Min + (trackBar.Value * param.Step);
-                newVal = Math.Clamp(newVal, param.Min, param.Max);
-
-                valLabel.Text = param.Min == param.Max ? "FIXED" : $"{CalculatePercentage(newVal, param.Min, param.Max)}%";
-
-                try
-                {
-                    var paramVal = ParameterValue.CreateFloat(newVal);
-                    string valJson = JsonSerializer.Serialize(paramVal);
-                    RgbInterop.AdjustParameter(_currentPresetName, param.Name, valJson);
-                    
-                    // Save to local tweak config
-                    SaveParameterTweak(_currentPresetName, param.Name, paramVal);
-                }
-                catch { }
-            };
-
-            container.Controls.Add(label);
-            container.Controls.Add(valLabel);
-            container.Controls.Add(trackBar);
-
-            parametersFlowPanel.Controls.Add(container);
+            configuration.ResumeLayout(true);
+            configurationScroll.AutoScrollPosition = Point.Empty;
+            SizePreview();
         }
+    }
 
-        private void CreateColorControl(ParameterConfig param, Models.Color currentValue)
+    private void AddColorMode(PresetMetadata preset, ParameterConfig parameter, Color color, bool rainbow)
+    {
+        var mode = new ComboBox {
+            AccessibleName = parameter.Label, DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat, BackColor = Theme.Field, ForeColor = Theme.TextPrimary
+        };
+        mode.Items.AddRange(["Rainbow", "Static color"]);
+        mode.SelectedIndex = rainbow ? 0 : 1;
+        void StoreColorMode() => values[parameter.Name] = ParameterValue.CreateColorMode(mode.SelectedIndex == 0, color.R, color.G, color.B);
+        StoreColorMode();
+
+        var staticColor = ColorButton("Color", color, selected => {
+            color = selected;
+            StoreColorMode();
+            Apply(preset);
+        });
+        staticColor.Visible = !rainbow;
+        mode.SelectedIndexChanged += (_, _) => {
+            staticColor.Visible = mode.SelectedIndex == 1;
+            StoreColorMode();
+            SizePreview();
+            Apply(preset);
+        };
+        configuration.Append(Theme.Label(parameter.Label));
+        configuration.Append(mode);
+        configuration.Append(staticColor);
+    }
+
+    private Button ColorButton(string label, Color color, Action<Color> change)
+    {
+        var button = new Button { AutoSize = true, Padding = new Padding(10, 4, 10, 4), Cursor = Cursors.Hand };
+        Theme.StyleFlatButton(button, color, Theme.TextPrimary, Theme.Border);
+        void PaintChoice() {
+            button.Text = $"{label}    #{color.R:X2}{color.G:X2}{color.B:X2}";
+            button.BackColor = color;
+            button.ForeColor = color.GetBrightness() > .55f ? Color.Black : Color.White;
+            button.FlatAppearance.MouseOverBackColor = color;
+        }
+        PaintChoice();
+        button.Click += (_, _) => {
+            using var picker = new ColorDialog { Color = color, FullOpen = true };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            color = picker.Color;
+            PaintChoice();
+            change(color);
+        };
+        return button;
+    }
+
+    private bool ApplyCustomLayout(List<ZoneAssignment> groups)
+    {
+        string result = RgbInterop.SetCustomLayout(JsonSerializer.Serialize(groups));
+        if (result.StartsWith("Error", StringComparison.Ordinal))
         {
-            int targetWidth = Math.Max(260, parametersFlowPanel.ClientSize.Width - 16);
-            var container = new Panel
-            {
-                Width = targetWidth,
-                Height = 36,
-                Margin = new Padding(0, 4, 0, 8)
-            };
-
-            var label = new Label
-            {
-                Text = param.Label.ToUpperInvariant(),
-                Location = new Point(0, 8),
-                Size = new Size(targetWidth - 140, 20),
-                TextAlign = ContentAlignment.MiddleLeft
-            };
-            Theme.StyleLabel(label, Theme.FontMonospace, Theme.TextSecondary);
-
-            string hexVal = $"#{currentValue.r:X2}{currentValue.g:X2}{currentValue.b:X2}";
-            var hexLabel = new Label
-            {
-                Name = "hexLabel",
-                Text = hexVal,
-                Location = new Point(targetWidth - 130, 8),
-                Size = new Size(70, 20),
-                TextAlign = ContentAlignment.MiddleRight
-            };
-            Theme.StyleLabel(hexLabel, Theme.FontMonospace, Theme.TextSecondary);
-
-            var pickerButton = new Button
-            {
-                Name = "pickerButton",
-                Location = new Point(targetWidth - 50, 4),
-                Width = 50,
-                Height = 28,
-                BackColor = System.Drawing.Color.FromArgb(currentValue.r, currentValue.g, currentValue.b),
-                FlatStyle = FlatStyle.Flat
-            };
-            pickerButton.FlatAppearance.BorderSize = 1;
-            pickerButton.FlatAppearance.BorderColor = Theme.Border;
-
-            pickerButton.Click += (s, e) =>
-            {
-                using (var cd = new ColorDialog())
-                {
-                    cd.Color = pickerButton.BackColor;
-                    if (cd.ShowDialog() == DialogResult.OK)
-                    {
-                        var sysColor = cd.Color;
-                        pickerButton.BackColor = sysColor;
-                        hexLabel.Text = $"#{sysColor.R:X2}{sysColor.G:X2}{sysColor.B:X2}";
-
-                        try
-                        {
-                            var paramVal = ParameterValue.CreateColor(sysColor.R, sysColor.G, sysColor.B);
-                            string valJson = JsonSerializer.Serialize(paramVal);
-                            RgbInterop.AdjustParameter(_currentPresetName, param.Name, valJson);
-                            
-                            // Save to local tweak config
-                            SaveParameterTweak(_currentPresetName, param.Name, paramVal);
-                        }
-                        catch { }
-                    }
-                }
-            };
-
-            container.Controls.Add(label);
-            container.Controls.Add(hexLabel);
-            container.Controls.Add(pickerButton);
-
-            parametersFlowPanel.Controls.Add(container);
+            RefreshSelection();
+            Report(result);
+            return false;
         }
 
-        private void SaveParameterTweak(string presetName, string paramName, ParameterValue val)
-        {
-            try
-            {
-                string settingsJson = RgbInterop.GetSettings();
-                if (!string.IsNullOrEmpty(settingsJson))
-                {
-                    var settings = JsonSerializer.Deserialize<AppSettings>(settingsJson);
-                    if (settings != null)
-                    {
-                        if (settings.PresetTweaks == null)
-                        {
-                            settings.PresetTweaks = new();
-                        }
+        editingGroups = groups;
+        keyboard.PreviewActive = groups.Count > 0;
+        RefreshAssignments();
+        SettingsManager.SaveActivePreset(groups.Count > 0 ? SavedCustomEffect.DraftId : "off");
+        ClearStatus();
+        return true;
+    }
 
-                        if (!settings.PresetTweaks.TryGetValue(presetName, out var tweaks))
-                        {
-                            tweaks = new();
-                            settings.PresetTweaks[presetName] = tweaks;
-                        }
-
-                        tweaks[paramName] = val;
-
-                        string updatedJson = JsonSerializer.Serialize(settings);
-                        RgbInterop.SaveSettings(updatedJson);
-                        _settings = settings; // Update local copy
-                    }
-                }
-            }
-            catch { }
+    private bool Apply(PresetMetadata preset)
+    {
+        if (syncing) return false;
+        if (editing) {
+            if (keyboard.Selection.Count == 0) return false;
+            var updated = editingGroups.Select(g => new ZoneAssignment {
+                Name = g.Name, Parameters = g.Parameters,
+                Zones = g.Zones.Where(z => !keyboard.Selection.Contains(z)).ToList()
+            }).Where(g => g.Zones.Count > 0).ToList();
+            updated.Add(new ZoneAssignment { Name = preset.Name, Zones = keyboard.Selection.ToList(), Parameters = new(values) });
+            return ApplyCustomLayout(updated);
         }
-
-        private int CalculatePercentage(float val, float min, float max)
-        {
-            if (max <= min) return 0;
-            float percent = ((val - min) / (max - min)) * 100f;
-            return (int)Math.Round(percent);
+        string result = RgbInterop.SetPreset(preset.Name, JsonSerializer.Serialize(values));
+        if (result.StartsWith("Error")) {
+            ReloadPresetData();
+            Report(result);
+            return false;
         }
+        settings.PresetTweaks[preset.Name] = new(values);
+        SettingsManager.SaveActivePreset(preset.Name);
+        ClearStatus();
+        ShowSavedZones(preset);
+        return true;
+    }
 
-        // Subclass for high-performance GDI+ blur rendering
-        private class KeyboardVisualizer : Control
-        {
-            private Image? layoutImage;
-            private HomePanel parent;
-            private Bitmap blurBmp;
-            private System.Drawing.Imaging.ImageAttributes imageAttributes;
+    private void Report(string message)
+    {
+        status.Text = message;
+        status.Visible = true;
+        SizePreview();
+    }
 
-            public KeyboardVisualizer(HomePanel parent)
-            {
-                this.parent = parent;
-                this.DoubleBuffered = true;
-                this.BackColor = Theme.Background;
-
-                // Pre-allocate rendering resources to avoid GC allocations in OnPaint frame loop
-                this.blurBmp = new Bitmap(24, 4);
-                this.imageAttributes = new System.Drawing.Imaging.ImageAttributes();
-                var colorMatrix = new System.Drawing.Imaging.ColorMatrix { Matrix33 = 0.6f };
-                this.imageAttributes.SetColorMatrix(colorMatrix, System.Drawing.Imaging.ColorMatrixFlag.Default, System.Drawing.Imaging.ColorAdjustType.Bitmap);
-
-                // Load keyboard layout image
-                string imgPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Assets", "layout.png");
-                if (File.Exists(imgPath))
-                {
-                    try
-                    {
-                        layoutImage = Image.FromFile(imgPath);
-                    }
-                    catch { }
-                }
-                else
-                {
-                    // Fallback search
-                    imgPath = Path.Combine(Directory.GetCurrentDirectory(), "Assets", "layout.png");
-                    if (File.Exists(imgPath))
-                    {
-                        try
-                        {
-                            layoutImage = Image.FromFile(imgPath);
-                        }
-                        catch { }
-                    }
-                }
-
-                this.MouseMove += KeyboardVisualizer_MouseMove;
-                this.MouseLeave += KeyboardVisualizer_MouseLeave;
-            }
-
-            private int HoveredZoneIndex = -1;
-
-            private void KeyboardVisualizer_MouseMove(object? sender, MouseEventArgs e)
-            {
-                if (Width > 0)
-                {
-                    float zoneWidth = (float)Width / 24f;
-                    int newHover = (int)(e.X / zoneWidth);
-                    newHover = Math.Clamp(newHover, 0, 23);
-                    if (newHover != HoveredZoneIndex)
-                    {
-                        HoveredZoneIndex = newHover;
-                        this.Invalidate();
-                        parent.zoneToolTip.SetToolTip(this, $"Zone {HoveredZoneIndex + 1:D2}");
-                    }
-                }
-            }
-
-            private void KeyboardVisualizer_MouseLeave(object? sender, EventArgs e)
-            {
-                if (HoveredZoneIndex != -1)
-                {
-                    HoveredZoneIndex = -1;
-                    this.Invalidate();
-                    parent.zoneToolTip.SetToolTip(this, "");
-                }
-            }
-
-            protected override void OnPaint(PaintEventArgs e)
-            {
-                base.OnPaint(e);
-
-                if (Width <= 0 || Height <= 0) return;
-
-                // 1. Draw smooth horizontal/vertical blur using low-resolution bitmap scaling
-                for (int x = 0; x < 24; x++)
-                {
-                    var c = parent._zoneColors[x];
-                    blurBmp.SetPixel(x, 0, System.Drawing.Color.FromArgb(0, c.r, c.g, c.b));
-                    blurBmp.SetPixel(x, 1, System.Drawing.Color.FromArgb(160, c.r, c.g, c.b));
-                    blurBmp.SetPixel(x, 2, System.Drawing.Color.FromArgb(160, c.r, c.g, c.b));
-                    blurBmp.SetPixel(x, 3, System.Drawing.Color.FromArgb(0, c.r, c.g, c.b));
-                }
-
-                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-
-                e.Graphics.DrawImage(
-                    blurBmp,
-                    new Rectangle(0, 0, Width, Height),
-                    0, 0, 24, 4,
-                    GraphicsUnit.Pixel,
-                    imageAttributes
-                );
-
-                // 2. Draw keyboard layout asset overlay
-                if (layoutImage != null)
-                {
-                    e.Graphics.DrawImage(layoutImage, 0, 0, Width, Height);
-                }
-                else
-                {
-                    using (var borderPen = new Pen(Theme.Border, 1))
-                    {
-                        e.Graphics.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
-                    }
-                }
-
-                // 3. Draw hover feedback highlighted column
-                if (HoveredZoneIndex >= 0 && HoveredZoneIndex < 24)
-                {
-                    float colWidth = (float)Width / 24f;
-                    float x = HoveredZoneIndex * colWidth;
-                    
-                    using (var hoverBrush = new SolidBrush(System.Drawing.Color.FromArgb(20, 255, 255, 255)))
-                    using (var hoverPen = new Pen(System.Drawing.Color.FromArgb(60, 255, 255, 255), 1))
-                    {
-                        e.Graphics.FillRectangle(hoverBrush, x, 0, colWidth, Height);
-                        e.Graphics.DrawRectangle(hoverPen, x, 0, colWidth - 1, Height - 1);
-                    }
-                }
-            }
-
-            protected override void Dispose(bool disposing)
-            {
-                if (disposing)
-                {
-                    blurBmp?.Dispose();
-                    imageAttributes?.Dispose();
-                    layoutImage?.Dispose();
-                }
-                base.Dispose(disposing);
-            }
-        }
+    private void ClearStatus()
+    {
+        status.Text = "";
+        status.Visible = false;
+        SizePreview();
     }
 }

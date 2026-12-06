@@ -9,20 +9,22 @@ pub trait Effect: Send {
 
     /// Called once when the effect is activated
     fn start(&mut self) {}
-    
+
+    fn key_events(&mut self, _zones: &[u32], _time: f32) {}
+
     /// Called every frame to update the effect
-    /// 
+    ///
     /// # Arguments
     /// * `controller` - LED controller to manipulate
     /// * `time` - Total time since effect started (seconds)
     /// * `delta` - Time since last update (seconds)
     fn update(&mut self, controller: &mut LedController, time: f32, delta: f32);
-    
+
     /// Called once when the effect is stopped
     fn stop(&mut self, controller: &mut LedController) {
         let _ = controller.clear();
     }
-    
+
     /// Get effect name (for debugging/UI)
     fn name(&self) -> &str {
         "Unknown Effect"

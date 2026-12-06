@@ -47,7 +47,7 @@ namespace RGBController.Models
     public class ParameterTypeConfig
     {
         [JsonPropertyName("type")]
-        public string Type { get; set; } = string.Empty; // "Float" or "Color"
+        public string Type { get; set; } = string.Empty;
 
         [JsonPropertyName("r")]
         public byte? R { get; set; }
@@ -62,10 +62,14 @@ namespace RGBController.Models
     public class ParameterValue
     {
         [JsonPropertyName("type")]
-        public string Type { get; set; } = string.Empty; // "Float" or "Color"
+        public string Type { get; set; } = string.Empty;
 
         [JsonPropertyName("value")]
-        public object? Value { get; set; } // Float value or Color JSON object
+        public object? Value { get; set; }
+
+        [JsonIgnore]
+        public bool IsRainbow => Value is not JsonElement { ValueKind: JsonValueKind.Object } element ||
+            !element.TryGetProperty("rainbow", out var rainbow) || rainbow.ValueKind != JsonValueKind.False;
 
         [JsonIgnore]
         public float FloatValue
@@ -110,8 +114,14 @@ namespace RGBController.Models
             return new ParameterValue 
             { 
                 Type = "Color", 
-                Value = new { r, g, b } 
+                Value = JsonSerializer.SerializeToElement(new { r, g, b })
             };
         }
+
+        public static ParameterValue CreateColorMode(bool rainbow, byte r, byte g, byte b) => new()
+        {
+            Type = "ColorMode",
+            Value = JsonSerializer.SerializeToElement(new { rainbow, r, g, b })
+        };
     }
 }

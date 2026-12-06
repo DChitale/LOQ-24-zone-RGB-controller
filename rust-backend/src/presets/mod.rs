@@ -20,6 +20,7 @@ pub enum ParameterType {
     Float,
     #[serde(rename = "Color")]
     Color { r: u8, g: u8, b: u8 },
+    ColorMode { r: u8, g: u8, b: u8 },
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -41,10 +42,23 @@ pub struct PresetConfig {
 pub enum ParameterValue {
     Float(f32),
     Color { r: u8, g: u8, b: u8 },
+    ColorMode { rainbow: bool, r: u8, g: u8, b: u8 },
+}
+
+pub fn is_retired_preset(id: &str) -> bool {
+    ["audio_sparkle", "audio_sparkle_rainbow", "audio_sparkle_media", "rainbowBreath", "horseCycle", "scan"]
+        .iter().any(|retired| retired.eq_ignore_ascii_case(id))
 }
 
 pub fn get_available_presets() -> Vec<PresetMetadata> {
-    vec![PresetMetadata {
+    vec![
+        PresetMetadata {
+            name: "off".to_string(),
+            display_name: "Off".to_string(),
+            description: "Turn off all lighting".to_string(),
+            parameters: vec![],
+        },
+        PresetMetadata {
             name: "staticColor".to_string(),
             display_name: "Static Color".to_string(),
             description: "Set a static color from 16,581,375 gradients of color".to_string(),
@@ -64,12 +78,6 @@ pub fn get_available_presets() -> Vec<PresetMetadata> {
             name: "thermalStatus".to_string(),
             display_name: "CPU-Mem-GPU usage status".to_string(),
             description: "Left => CPU, Middle => Memory, Right => GPU".to_string(),
-            parameters: vec![],
-        },
-        PresetMetadata {
-            name: "off".to_string(),
-            display_name: "Off".to_string(),
-            description: "Turn off all lighting".to_string(),
             parameters: vec![],
         },
         PresetMetadata {
@@ -209,51 +217,22 @@ pub fn get_available_presets() -> Vec<PresetMetadata> {
             ],
         },
         PresetMetadata {
-            name: "horseCycle".to_string(),
-            display_name: "Horse Cycle".to_string(),
-            description: "A racing chaser over a smoothly color-cycling base, blending calm ambience with high-energy motion.".to_string(),
-            parameters: vec![
-                ParameterConfig {
-                    name: "speed".to_string(),
-                    label: "Speed".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 10.0,
-                    default: 5.0,
-                    step: 0.1,
-                },
-                ParameterConfig {
-                    name: "length".to_string(),
-                    label: "Length".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 10.0,
-                    default: 5.0,
-                    step: 0.1,
-                },
-            ],
-        },
-        PresetMetadata {
             name: "rpm".to_string(),
             display_name: "Ferrari RPM".to_string(),
-            description: "Ferrari-like = fast, aggressive, red-dominant, precision motion — not rainbow fluff.".to_string(),
-            parameters: vec![],
-        },
-        PresetMetadata {
-            name: "rainbowBreath".to_string(),
-            display_name: "Rainbow Breath".to_string(),
-            description: "Whole keyboard breathes through rainbow hues".to_string(),
-            parameters: vec![
-                ParameterConfig {
-                    name: "speed".to_string(),
-                    label: "Speed".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 10.0,
-                    default: 1.0,
-                    step: 0.01,
+            description: "A racing light trail with gear shift flashes and backfire.".to_string(),
+            parameters: vec![ParameterConfig {
+                name: "color".to_string(),
+                label: "Color".to_string(),
+                param_type: ParameterType::Color {
+                    r: rpm::DEFAULT_COLOR.r,
+                    g: rpm::DEFAULT_COLOR.g,
+                    b: rpm::DEFAULT_COLOR.b,
                 },
-            ],
+                min: 0.0,
+                max: 255.0,
+                default: 0.0,
+                step: 1.0,
+            }],
         },
         PresetMetadata {
             name: "rainbowCycle".to_string(),
@@ -327,22 +306,6 @@ pub fn get_available_presets() -> Vec<PresetMetadata> {
             ],
         },
         PresetMetadata {
-            name: "scan".to_string(),
-            display_name: "Color Scan".to_string(),
-            description: "Scanning color effect".to_string(),
-            parameters: vec![
-                ParameterConfig {
-                    name: "speed".to_string(),
-                    label: "Speed".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 3.0,
-                    default: 1.0,
-                    step: 0.1,
-                },
-            ],
-        },
-        PresetMetadata {
             name: "sparkle".to_string(),
             display_name: "Sparkle".to_string(),
             description: "Random sparkling effect".to_string(),
@@ -359,94 +322,19 @@ pub fn get_available_presets() -> Vec<PresetMetadata> {
             ],
         },
         PresetMetadata {
-            name: "audio_sparkle".to_string(),
-            display_name: "Audio Sparkle".to_string(),
-            description: "Keyboard lights sparkle in sync with system audio.".to_string(),
-            parameters: vec![
-                ParameterConfig {
-                    name: "sensitivity".to_string(),
-                    label: "Sensitivity".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 10.0,
-                    default: 1.0,
-                    step: 0.1,
-                },
-                ParameterConfig {
-                    name: "base_density".to_string(),
-                    label: "Base Density".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.0,
-                    max: 0.5,
-                    default: 0.0,
-                    step: 0.01,
-                },
-            ],
-        },
-        PresetMetadata {
-            name: "audio_sparkle_rainbow".to_string(),
-            display_name: "Audio Sparkle Rainbow".to_string(),
-            description: "Rainbow sparkles that react to system audio.".to_string(),
-            parameters: vec![
-                ParameterConfig {
-                    name: "sensitivity".to_string(),
-                    label: "Sensitivity".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 10.0,
-                    default: 1.0,
-                    step: 0.1,
-                },
-                ParameterConfig {
-                    name: "base_density".to_string(),
-                    label: "Base Density".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.0,
-                    max: 0.5,
-                    default: 0.0,
-                    step: 0.01,
-                },
-                ParameterConfig {
-                    name: "rainbow_speed".to_string(),
-                    label: "Rainbow Speed".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 5.0,
-                    default: 1.0,
-                    step: 0.1,
-                },
-            ],
-        },
-        PresetMetadata {
-            name: "audio_sparkle_media".to_string(),
-            display_name: "Audio Sparkle Media".to_string(),
-            description: "Sparkles that match screen colors and react to audio.".to_string(),
-            parameters: vec![
-                ParameterConfig {
-                    name: "sensitivity".to_string(),
-                    label: "Sensitivity".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.1,
-                    max: 10.0,
-                    default: 1.0,
-                    step: 0.1,
-                },
-                ParameterConfig {
-                    name: "base_density".to_string(),
-                    label: "Base Density".to_string(),
-                    param_type: ParameterType::Float,
-                    min: 0.0,
-                    max: 0.5,
-                    default: 0.0,
-                    step: 0.01,
-                },
-            ],
-        },
-        PresetMetadata {
             name: "audio_ripple".to_string(),
             display_name: "Audio Ripple".to_string(),
             description: "Ripples flash from the center on audio beats.".to_string(),
             parameters: vec![
+                ParameterConfig {
+                    name: "color_mode".to_string(),
+                    label: "Color mode".to_string(),
+                    param_type: ParameterType::ColorMode { r: 105, g: 193, b: 247 },
+                    min: 0.0,
+                    max: 0.0,
+                    default: 0.0,
+                    step: 0.0,
+                },
                 ParameterConfig {
                     name: "sensitivity".to_string(),
                     label: "Sensitivity".to_string(),

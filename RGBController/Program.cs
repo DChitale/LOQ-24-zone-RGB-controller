@@ -49,6 +49,9 @@ namespace RGBController
 
             ApplicationConfiguration.Initialize();
 
+            try { StartupRegistration.MigrateLegacyEntry(); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Startup registration migration failed: {ex.Message}"); }
+
             // Start LampArray watcher to override disabled settings in OS
             try
             {

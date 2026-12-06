@@ -50,12 +50,10 @@ if (Test-Path $devicesPath) {
     
     // Create scheduled task with configurable delay
     let task_script = format!(r#"
+        $ErrorActionPreference = 'Stop'
         $taskName = "{}"
-        $scriptPath = "{}"
+        $scriptPath = Join-Path $env:APPDATA 'SetWindowsLightingOnTop.ps1'
         $delaySeconds = {}
-        
-        # Delete existing task if it exists
-        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
         
         # Create new task
         $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File `"$scriptPath`""
@@ -75,9 +73,7 @@ if (Test-Path $devicesPath) {
         
         # Register the task
         Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigger1, $trigger2, $trigger3) -Settings $settings -Force | Out-Null
-        
-        Write-Output "Success"
-    "#, TASK_NAME, script_path.replace("\\", "\\\\"), delay_seconds);
+    "#, TASK_NAME, delay_seconds);
     
     let output = Command::new("powershell")
         .args([
@@ -92,7 +88,7 @@ if (Test-Path $devicesPath) {
     
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
-        return Err(error.into());
+        return Err(format!("Could not register the startup task ({}). {}", output.status, error.trim()).into());
     }
     
     Ok(())
@@ -101,14 +97,16 @@ if (Test-Path $devicesPath) {
 
 pub fn remove_startup_task() -> Result<(), Box<dyn std::error::Error>> {
     let script = format!(r#"
-        Unregister-ScheduledTask -TaskName "{}" -Confirm:$false -ErrorAction SilentlyContinue
+        $ErrorActionPreference = 'Stop'
+        $task = Get-ScheduledTask | Where-Object {{ $_.TaskPath -eq '\' -and $_.TaskName -eq '{}' }}
+        if ($task) {{
+            $task | Unregister-ScheduledTask -Confirm:$false
+        }}
         
         $scriptPath = "$env:APPDATA\SetWindowsLightingOnTop.ps1"
         if (Test-Path $scriptPath) {{
-            Remove-Item $scriptPath -Force
+            Remove-Item -LiteralPath $scriptPath -Force
         }}
-        
-        Write-Output "Success"
     "#, TASK_NAME);
     
     let output = Command::new("powershell")
@@ -124,7 +122,7 @@ pub fn remove_startup_task() -> Result<(), Box<dyn std::error::Error>> {
     
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr);
-        return Err(error.into());
+        return Err(format!("Could not remove the startup task ({}). {}", output.status, error.trim()).into());
     }
     
     Ok(())

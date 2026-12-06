@@ -26,16 +26,19 @@ impl Drop for LoopbackHandle {
 // Safety: the thread handle and atomic flag are inherently Send-safe.
 unsafe impl Send for LoopbackHandle {}
 
-static LOOPBACK: Lazy<std::sync::Mutex<Option<LoopbackHandle>>> =
-    Lazy::new(|| std::sync::Mutex::new(None));
+static LOOPBACK: Lazy<std::sync::Mutex<std::sync::Weak<LoopbackHandle>>> =
+    Lazy::new(|| std::sync::Mutex::new(std::sync::Weak::new()));
 
-pub struct AudioSampler;
+pub struct AudioSampler {
+    _capture: Arc<LoopbackHandle>,
+}
 
 impl AudioSampler {
     pub fn new() -> anyhow::Result<Self> {
         let mut lock = LOOPBACK.lock().unwrap();
-        // Drop any existing capture thread
-        *lock = None;
+        if let Some(capture) = lock.upgrade() {
+            return Ok(Self { _capture: capture });
+        }
         INTENSITY.store(0f32.to_bits(), Ordering::Relaxed);
 
         let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -56,12 +59,12 @@ impl AudioSampler {
             }
         });
 
-        *lock = Some(LoopbackHandle {
+        let capture = Arc::new(LoopbackHandle {
             stop_flag,
             _thread: Some(thread),
         });
-
-        Ok(Self)
+        *lock = Arc::downgrade(&capture);
+        Ok(Self { _capture: capture })
     }
 
     /// The main WASAPI loopback capture loop.

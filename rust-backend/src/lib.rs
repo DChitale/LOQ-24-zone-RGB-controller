@@ -8,6 +8,7 @@ use once_cell::sync::Lazy;
 mod audio_sampler;
 mod input_handler;
 mod effects;
+mod custom;
 mod installer;
 mod led_driver;
 mod lighting;
@@ -50,7 +51,7 @@ pub struct AppState {
     pub should_run_effect: Arc<AtomicBool>,
     pub current_effect: Mutex<Option<Box<dyn Effect>>>,
     pub current_preset_params: Mutex<HashMap<String, ParameterValue>>,
-    pub preset_cycle_index: std::sync::atomic::AtomicUsize,
+    active_preset: Mutex<Option<String>>,
 }
 
 static APP_STATE: Lazy<Mutex<Option<Arc<AppState>>>> = Lazy::new(|| Mutex::new(None));
@@ -99,7 +100,7 @@ pub extern "C" fn rgb_init() -> i32 {
             should_run_effect: Arc::new(AtomicBool::new(true)),
             current_effect: Mutex::new(None),
             current_preset_params: Mutex::new(HashMap::new()),
-            preset_cycle_index: std::sync::atomic::AtomicUsize::new(0),
+            active_preset: Mutex::new(None),
         });
         
         *state_lock = Some(state.clone());
@@ -122,8 +123,8 @@ pub extern "C" fn rgb_init() -> i32 {
         std::thread::spawn(move || {
             let start_time = std::time::Instant::now();
             let mut last_update = std::time::Instant::now();
-            let mut consecutive_hid_failures: u32 = 0;
-            const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+            let mut disconnected_frames = 0;
+            const RECONNECT_INTERVAL_FRAMES: u32 = 5;
             const SLEEP_DELTA_THRESHOLD: f32 = 2.0; // seconds — anything above this means we just resumed
 
             loop {
@@ -149,7 +150,7 @@ pub extern "C" fn rgb_init() -> i32 {
                         let mut controller = loop_state.controller.lock().unwrap();
                         let _ = controller.reconnect();
                     }
-                    consecutive_hid_failures = 0;
+                    disconnected_frames = 0;
                     0.04 // one normal frame at 25fps
                 } else {
                     raw_delta
@@ -162,6 +163,10 @@ pub extern "C" fn rgb_init() -> i32 {
                     let mut current_effect = loop_state.current_effect.lock().unwrap();
                     if let Some(ref mut effect) = *current_effect {
                         let mut controller = loop_state.controller.lock().unwrap();
+                        if let Ok(mut events) = input_handler::KEY_EVENTS.lock() {
+                            effect.key_events(&events, time);
+                            events.clear();
+                        }
                         effect.update(&mut controller, time, delta);
                     }
                 }
@@ -169,7 +174,8 @@ pub extern "C" fn rgb_init() -> i32 {
                 // Copy buffer and trigger callback
                 let frame = {
                     let controller = loop_state.controller.lock().unwrap();
-                    let current_frame = controller.get_buffer_vec();
+                    let current_frame: Vec<_> = controller.get_buffer().iter()
+                        .map(|color| color.perceptual_scale(controller.brightness())).collect();
                     *loop_state.ui_frame.lock().unwrap() = current_frame.clone();
                     current_frame
                 };
@@ -180,21 +186,18 @@ pub extern "C" fn rgb_init() -> i32 {
                     }
                 }
 
-                // Passive reconnection: if HID writes are silently failing (effects use `let _ = ...`),
-                // detect via is_connected() check after the update and attempt recovery.
+                // A failed write clears the handle. Space out retries while the device is absent.
                 {
-                    let controller = loop_state.controller.lock().unwrap();
-                    if !controller.is_connected() {
-                        consecutive_hid_failures += 1;
-                    } else {
-                        consecutive_hid_failures = 0;
-                    }
-                }
-
-                if consecutive_hid_failures >= MAX_CONSECUTIVE_FAILURES {
                     let mut controller = loop_state.controller.lock().unwrap();
-                    let _ = controller.reconnect();
-                    consecutive_hid_failures = 0;
+                    if controller.is_connected() {
+                        disconnected_frames = 0;
+                    } else {
+                        disconnected_frames += 1;
+                        if disconnected_frames >= RECONNECT_INTERVAL_FRAMES {
+                            let _ = controller.reconnect();
+                            disconnected_frames = 0;
+                        }
+                    }
                 }
 
                 std::thread::sleep(Duration::from_millis(40));
@@ -307,7 +310,19 @@ pub extern "C" fn rgb_get_frame(buffer: *mut Color, len: i32) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn rgb_get_preset_metadata() -> *mut c_char {
-    let metadata = presets::get_preset_metadata();
+    let mut metadata = presets::get_preset_metadata();
+    if let Ok(settings) = settings::load_settings() {
+        if !settings.custom_zones.is_empty() {
+            metadata.push(presets::PresetMetadata {
+                name: "custom".into(), display_name: "Custom draft".into(),
+                description: "Unsaved zone assignments".into(), parameters: vec![],
+            });
+        }
+        metadata.extend(settings.custom_effects.into_iter().map(|effect| presets::PresetMetadata {
+            name: effect.id, display_name: effect.name,
+            description: "Saved zone assignments".into(), parameters: vec![],
+        }));
+    }
     let json = serde_json::to_string(&metadata).unwrap_or_else(|_| "[]".to_string());
     string_to_c_char(json)
 }
@@ -329,30 +344,103 @@ pub extern "C" fn rgb_set_preset(preset_name: *const c_char, params_json: *const
         Err(e) => return string_to_c_char(format!("Error deserializing parameters: {}", e)),
     };
 
-    // Save parameter tweaks
-    if let Ok(mut settings) = settings::load_settings() {
-        if !parameters.is_empty() {
-            settings.preset_tweaks.insert(name_str.clone(), parameters.clone());
-            let _ = settings::save_settings(&settings);
+    let state = APP_STATE.lock().unwrap();
+    let Some(state) = state.as_ref() else {
+        return string_to_c_char("Error: AppState not initialized".into());
+    };
+    let config = PresetConfig { name: name_str, parameters };
+    let apply = || -> Result<(), String> {
+        let effect = load_effect(&config)?;
+        if !config.parameters.is_empty() {
+            let mut settings = settings::load_settings().map_err(|e| e.to_string())?;
+            settings.preset_tweaks.insert(config.name.clone(), config.parameters.clone());
+            settings::save_settings(&settings).map_err(|e| e.to_string())?;
         }
-    }
+        activate_effect(effect, config, state);
+        Ok(())
+    };
+    string_to_c_char(match apply() {
+        Ok(()) => "Preset loaded successfully".into(),
+        Err(error) => format!("Error: {}", error),
+    })
+}
 
-    let state_lock = APP_STATE.lock().unwrap();
-    if let Some(ref state) = *state_lock {
-        // Sync the cycle index to match the manually selected preset if it's in the cycle list
-        if let Ok(settings) = settings::load_settings() {
-            if let Some(pos) = settings.preset_cycle_effects.iter().position(|x| x.eq_ignore_ascii_case(&name_str)) {
-                state.preset_cycle_index.store(pos, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
+#[no_mangle]
+pub extern "C" fn rgb_set_custom_layout(json: *const c_char) -> *mut c_char {
+    let apply = || -> Result<(), String> {
+        let json = unsafe { c_str_to_str(json) }?;
+        let groups: Vec<custom::ZoneGroup> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let state = APP_STATE.lock().unwrap();
+        let state = state.as_ref().ok_or("AppState not initialized")?;
+        let (name, effect): (_, Box<dyn Effect>) = if groups.is_empty() {
+            ("off", Box::new(OffEffect::new()))
+        } else {
+            ("custom", Box::new(custom::CustomEffect::new(&groups)?))
+        };
+        let mut config = settings::load_settings().map_err(|e| e.to_string())?;
+        config.custom_zones = groups;
+        settings::save_settings(&config).map_err(|e| e.to_string())?;
+        activate_effect(effect, PresetConfig { name: name.into(), parameters: HashMap::new() }, state);
+        Ok(())
+    };
+    string_to_c_char(match apply() {
+        Ok(()) => "Custom effect saved".into(),
+        Err(error) => format!("Error: {}", error),
+    })
+}
 
-        match apply_preset(name_str, parameters, state) {
-            Ok(msg) => string_to_c_char(msg),
-            Err(e) => string_to_c_char(format!("Error: {}", e)),
+#[no_mangle]
+pub extern "C" fn rgb_save_custom_effect(json: *const c_char) -> *mut c_char {
+    let save = || -> Result<String, String> {
+        let json = unsafe { c_str_to_str(json) }?;
+        let profile: custom::SavedEffect = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let state = APP_STATE.lock().unwrap();
+        let state = state.as_ref().ok_or("AppState not initialized")?;
+        let mut config = settings::load_settings().map_err(|e| e.to_string())?;
+        let id = profile.id.clone();
+        let effect = custom::CustomEffect::new(&profile.groups)?;
+        profile.store(&mut config.custom_effects)?;
+        if state.active_preset.lock().unwrap().as_deref() == Some("custom") {
+            config.custom_zones.clear();
         }
-    } else {
-        string_to_c_char("Error: AppState not initialized".to_string())
-    }
+        settings::save_settings(&config).map_err(|e| e.to_string())?;
+        activate_effect(Box::new(effect), PresetConfig {
+            name: id.clone(), parameters: HashMap::new(),
+        }, state);
+        Ok(id)
+    };
+    string_to_c_char(save().unwrap_or_else(|error| format!("Error: {}", error)))
+}
+
+#[no_mangle]
+pub extern "C" fn rgb_remove_custom_effect(id: *const c_char) -> *mut c_char {
+    let remove = || -> Result<String, String> {
+        let id = unsafe { c_str_to_str(id) }?;
+        let state = APP_STATE.lock().unwrap();
+        let state = state.as_ref().ok_or("AppState not initialized")?;
+        let mut settings = settings::load_settings().map_err(|error| error.to_string())?;
+        settings.remove_custom_effect(id)?;
+
+        let active = state.active_preset.lock().unwrap().clone();
+        let fallback = if active.as_deref() == Some(id) {
+            let name = "staticColor".to_owned();
+            let parameters = settings.preset_tweaks.get(&name).cloned().unwrap_or_default();
+            let preset = PresetConfig { name, parameters };
+            Some((create_effect(&preset)?, preset))
+        } else {
+            None
+        };
+
+        settings::save_settings(&settings).map_err(|error| error.to_string())?;
+        if let Some((effect, preset)) = fallback {
+            let name = preset.name.clone();
+            activate_effect(effect, preset, state);
+            Ok(name)
+        } else {
+            Ok(active.unwrap_or_default())
+        }
+    };
+    string_to_c_char(remove().unwrap_or_else(|error| format!("Error: {}", error)))
 }
 
 #[no_mangle]
@@ -410,13 +498,19 @@ pub extern "C" fn rgb_connect_keyboard(vid: u16, pid: u16) -> i32 {
         let mut controller = state.controller.lock().unwrap();
         controller.disconnect();
         let _ = lighting::set_light_control_owner(true);
-        match controller.connect_device(vid, pid) {
+        match controller.connect_device(vid, pid).and_then(|()| controller.flush_buffered()) {
             Ok(_) => 1,
             Err(_) => 0,
         }
     } else {
         0
     }
+}
+
+#[no_mangle]
+pub extern "C" fn rgb_is_keyboard_connected() -> i32 {
+    let state = APP_STATE.lock().unwrap();
+    state.as_ref().map_or(0, |state| i32::from(state.controller.lock().unwrap().is_connected()))
 }
 
 #[no_mangle]
@@ -494,6 +588,7 @@ pub extern "C" fn rgb_save_settings(settings_json: *const c_char) -> *mut c_char
         Err(e) => return string_to_c_char(format!("Error deserializing settings: {}", e)),
     };
 
+    let _state = APP_STATE.lock().unwrap();
     match settings::save_settings(&settings_obj) {
         Ok(_) => string_to_c_char("Settings saved successfully.".to_string()),
         Err(e) => string_to_c_char(format!("Error: {}", e)),
@@ -518,9 +613,11 @@ pub extern "C" fn rgb_cycle_preset() -> *mut c_char {
         return string_to_c_char("".to_string());
     }
 
-    let current_index = state.preset_cycle_index.load(Ordering::SeqCst);
-    let next_index = (current_index + 1) % effects.len();
-    state.preset_cycle_index.store(next_index, Ordering::SeqCst);
+    let active = state.active_preset.lock().unwrap();
+    let next_index = active.as_ref()
+        .and_then(|name| effects.iter().position(|preset| preset.eq_ignore_ascii_case(name)))
+        .map_or(0, |index| (index + 1) % effects.len());
+    drop(active);
 
     let next_effect = &effects[next_index];
     
@@ -559,24 +656,39 @@ fn apply_preset(
         parameters,
     };
 
-    // Stop current effect
-    {
-        let mut current_effect = state.current_effect.lock().unwrap();
-        if let Some(mut effect) = current_effect.take() {
-            let mut controller = state.controller.lock().unwrap();
-            effect.stop(&mut controller);
-        }
-    }
+    let effect = load_effect(&preset_config)?;
+    activate_effect(effect, preset_config, state);
+    Ok("Preset loaded successfully".into())
+}
 
-    // Store parameters
-    {
-        let mut params = state.current_preset_params.lock().unwrap();
-        params.clear();
-        for (key, value) in &preset_config.parameters {
-            params.insert(key.clone(), value.clone());
-        }
+fn load_effect(config: &PresetConfig) -> Result<Box<dyn Effect>, String> {
+    if config.name == "custom" || config.name.starts_with(custom::SAVED_PREFIX) {
+        let settings = settings::load_settings().map_err(|e| e.to_string())?;
+        let groups = if config.name == "custom" {
+            &settings.custom_zones
+        } else {
+            &settings.custom_effects.iter().find(|effect| effect.id == config.name)
+                .ok_or("Custom effect was not found")?.groups
+        };
+        Ok(Box::new(custom::CustomEffect::new(groups)?))
+    } else {
+        create_effect(config)
     }
+}
 
+fn activate_effect(mut effect: Box<dyn Effect>, config: PresetConfig, state: &AppState) {
+    let mut current = state.current_effect.lock().unwrap();
+    if let Some(previous) = current.as_mut() {
+        previous.stop(&mut LedController::buffer_only());
+    }
+    state.controller.lock().unwrap().fill(Color::black());
+    effect.start();
+    *current = Some(effect);
+    *state.current_preset_params.lock().unwrap() = config.parameters;
+    *state.active_preset.lock().unwrap() = Some(config.name);
+}
+
+fn create_effect(preset_config: &PresetConfig) -> Result<Box<dyn Effect>, String> {
     // Create new effect based on preset name (case-insensitive match)
     let preset_name_lc = preset_config.name.to_lowercase();
     let new_effect: Box<dyn Effect> = match preset_name_lc.as_str() {
@@ -744,7 +856,11 @@ fn apply_preset(
             Box::new(SmoothHorseCycleEffect::new(speed, length))
         }
         "rpm" => {
-            Box::new(FerrariRpmEffect::new())
+            let color = match preset_config.parameters.get("color") {
+                Some(ParameterValue::Color { r, g, b }) => Color::new(*r, *g, *b),
+                _ => presets::rpm::DEFAULT_COLOR,
+            };
+            Box::new(FerrariRpmEffect::new(color))
         }
         "pulse" => {
             let speed = preset_config
@@ -897,6 +1013,10 @@ fn apply_preset(
             Box::new(AudioSparkleMediaEffect::new(sampler_audio, sampler_media, sensitivity, base_density))
         }
         "audio_ripple" => {
+            let static_color = match preset_config.parameters.get("color_mode") {
+                Some(ParameterValue::ColorMode { rainbow: false, r, g, b }) => Some(Color::new(*r, *g, *b)),
+                _ => None,
+            };
             let sensitivity: f32 = preset_config
                 .parameters
                 .get("sensitivity")
@@ -933,7 +1053,7 @@ fn apply_preset(
             let sampler = crate::audio_sampler::AudioSampler::new()
                 .map_err(|e| e.to_string())?;
 
-            Box::new(AudioRippleEffect::new(sampler, sensitivity, speed, width, lifetime))
+            Box::new(AudioRippleEffect::new(sampler, sensitivity, speed, width, lifetime, static_color))
         }
         "rainbow_ripple" => {
             let speed: f32 = preset_config
@@ -992,14 +1112,5 @@ fn apply_preset(
         _ => return Err(format!("Unknown preset: {}", preset_config.name)),
     };
 
-    // Start the new effect
-    {
-        let mut current_effect = state.current_effect.lock().unwrap();
-        *current_effect = Some(new_effect);
-    }
-
-    Ok(format!(
-        "Preset '{}' loaded successfully",
-        preset_config.name
-    ))
+    Ok(new_effect)
 }

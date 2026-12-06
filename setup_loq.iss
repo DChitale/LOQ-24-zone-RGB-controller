@@ -3,13 +3,14 @@
 ; To compile: Download Inno Setup (https://jrsoftware.org/isinfo.php), open this file, and press Build.
 
 #define AppName "LOQ RGB Controller"
-#define AppVersion "3.1.2"
+#define AppGuid "C151B124-DF9C-43EE-8975-CE4E37A47D4C"
+#define AppVersion "4.1.0"
 #define AppPublisher "DChitale"
 #define AppExeName "RGBController.exe"
 
 [Setup]
 ; Unique AppId (randomly generated GUID)
-AppId={{C151B124-DF9C-43EE-8975-CE4E37A47D4C}
+AppId={{{#AppGuid}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
@@ -24,11 +25,13 @@ Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
-; Ensure the install dir is fully removed on uninstall
+Uninstallable=yes
+UninstallDisplayIcon={app}\{#AppExeName}
 UninstallFilesDir={app}\uninstall
-; Close the running app before uninstalling
+; Wait for the application to exit, including when it is in the system tray.
+AppMutex=Global\LOQ-RGB-Controller-SingleInstance-Mutex
 CloseApplications=yes
-CloseApplicationsFilter=*.exe
+UninstallLogging=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -38,7 +41,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 ; Packages the entire compiled output including net8.0 self-contained libraries, dlls, and assets
-Source: "RGBController\bin\Release\net8.0-windows\win-x64\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "RGBController\bin\Release\net8.0-windows10.0.19041.0\win-x64\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion uninsrestartdelete
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -46,19 +49,42 @@ Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-
-[UninstallDelete]
-; Remove any files created at runtime inside the install folder (logs, debug output, etc.)
-Type: filesandordirs; Name: "{app}"
+; The app manifest requires administrator privileges for lighting control.
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall runascurrentuser skipifsilent
 
 [UninstallRun]
 ; Remove the scheduled task created by the app
 Filename: "schtasks"; Parameters: "/delete /tn ""SetWindowsLightingOnTop"" /f"; Flags: runhidden; RunOnceId: "RemoveScheduledTask"
-; Remove the Registry Run key for launch-on-startup
+; Remove the app startup task and the legacy Registry Run entry
+Filename: "schtasks"; Parameters: "/delete /tn ""LOQ RGB Controller"" /f"; Flags: runhidden; RunOnceId: "RemoveLaunchTask"
 Filename: "reg"; Parameters: "delete ""HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"" /v ""LOQ RGB Controller"" /f"; Flags: runhidden; RunOnceId: "RemoveRunKey"
-; Remove the AppData\Roaming\LightingControl folder (settings.json, active_preset.txt, PowerShell script)
-Filename: "cmd"; Parameters: "/c rmdir /s /q ""%APPDATA%\LightingControl"""; Flags: runhidden; RunOnceId: "RemoveAppData"
-; Remove the stale PowerShell script from AppData root (created by installer.rs)
-Filename: "cmd"; Parameters: "/c del /f /q ""%APPDATA%\SetWindowsLightingOnTop.ps1"""; Flags: runhidden; RunOnceId: "RemoveStartupScript"
+; Additional app-owned files from older versions.
+[UninstallDelete]
+Type: files; Name: "{app}\mscordaccore_amd64_amd64_8.0.2826.26413.dll"
+Type: filesandordirs; Name: "{userappdata}\LightingControl"
+Type: files; Name: "{userappdata}\SetWindowsLightingOnTop.ps1"
+Type: dirifempty; Name: "{app}\Assets"
+Type: dirifempty; Name: "{app}"
 
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  LegacyLog, LegacyExe: String;
+  Contents: AnsiString;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+
+  { Older builds placed their uninstaller in the app root. Verify the
+    install ID before deleting the pair, since the directory is configurable. }
+  LegacyLog := ExpandConstant('{app}\unins000.dat');
+  if LoadStringFromFile(LegacyLog, Contents) and
+    (Pos('Inno Setup Uninstall Log', Copy(Contents, 1, 256)) = 1) and
+    (Pos('{#AppGuid}', Copy(Contents, 1, 256)) > 0) then
+  begin
+    LegacyExe := ExpandConstant('{app}\unins000.exe');
+    if (not FileExists(LegacyExe)) or DeleteFile(LegacyExe) then
+      DeleteFile(LegacyLog);
+  end;
+  RemoveDir(ExpandConstant('{app}'));
+end;

@@ -32,15 +32,13 @@
 - Chromatic Breath
 - Sparkle
 **Dynamic Effects**
-- Rainbow Breath, Rainbow Cycle, Rainbow Wave
+- Rainbow Cycle, Rainbow Wave
 - Color Wheel, Color Sweep
-- Color Scan
-- Horse Color, Horse Cycle
+- Horse Color
 - Ferrari RPM
 **Reactive Effects**
 - Screen Ambiance
-- Audio Sparkle, Audio Sparkle Rainbow, Audio Sparkle Media
-- Audio Ripple
+- Audio Ripple with rainbow or static colors
 - Typing Rainbow Ripple
 **System Monitoring**
 - CPU/Memory/GPU Usage Status
@@ -51,8 +49,10 @@
 ### Prerequisites
  
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-- [Rust & Cargo](https://rustup.rs/) (MSVC toolchain)
-- Visual Studio 2022 or Build Tools with Windows App SDK workload
+- [Rust & Cargo](https://rustup.rs/) (stable x64 MSVC toolchain)
+- Visual Studio 2022 or Build Tools with the Desktop development with C++ workload, MSVC x64 build tools, and a Windows SDK
+- [Inno Setup](https://jrsoftware.org/isdl.php) to build the installer
+
 ### Build Instructions
  
 ```powershell
@@ -67,18 +67,26 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 ### Running the Application
  
 ```powershell
-RGBController\bin\x86\Release\net8.0-windows10.0.26100.0\win-x86\RGBController.exe
+.\RGBController\bin\Release\net8.0-windows10.0.19041.0\win-x64\RGBController.exe
 ```
  
 ---
  
+### Building the Installer
+
+After the release build, open `setup_loq.iss` in Inno Setup and select **Build > Compile**. The compiler writes `LOQ_RGB_Controller_Setup.exe` to the repository root.
+
+### Uninstalling
+
+In the installed app, open **Settings** and select **Uninstall...**. The app exits and the uninstaller asks for confirmation. You can also uninstall through **Settings > Apps > Installed apps** in Windows or from the LOQ RGB Controller folder in the Start menu. Uninstalling removes the app, its saved settings for the current user, and its startup entries.
+
 ## Architecture
  
 ### Frontend Layer
 **Location:** `RGBController/`
-- **Technology:** WinUI 3 (XAML/C#), .NET 8
-- **Main Shell:** MainWindow.xaml - Application entry point and layout
-- **Visual Canvas:** HomePage.xaml - Win2D CanvasControl with rendering pipeline
+- **Technology:** Windows Forms (C#), .NET 8
+- **Main Shell:** `Program.cs` starts the app and `MainForm.cs` manages the main window
+- **Visual Canvas:** `Controls/HomePanel.cs` displays the keyboard lighting preview
 - **Interop Layer:** RgbInterop.cs - P/Invoke bindings for Rust DLL communication
 ### Backend Layer
 **Location:** `rust-backend/`
@@ -87,7 +95,7 @@ RGBController\bin\x86\Release\net8.0-windows10.0.26100.0\win-x86\RGBController.e
 - **Effect System:** presets/ - Modular effect implementations
 ### Build Output
 ```
-RGBController/bin/x86/Release/net8.0-windows10.0.26100.0/win-x86/
+RGBController/bin/Release/net8.0-windows10.0.19041.0/win-x64/
 ```
  
 ---
