@@ -22,26 +22,34 @@
 - **Global Hotkey:** Configurable system-wide hotkey for preset cycling
 - **Direct USB HID Control:** Native hardware communication
 ## Supported Effects
- 
+
 **Static Effects**
+- Off
 - Static Color
+
+**Dynamic Effects**
 - Color Breath
 - Pulse Center
 - Aurora
 - Nebula
 - Chromatic Breath
 - Sparkle
-**Dynamic Effects**
 - Rainbow Cycle, Rainbow Wave
-- Color Wheel, Color Sweep
+- ColorWheelEffect, Color sweep
 - Horse Color
 - Ferrari RPM
+
 **Reactive Effects**
-- Screen Ambiance
-- Audio Ripple with rainbow or static colors
+- Screen Ambiance light effect
+- Audio Ripple with rainbow colors or a single color
 - Typing Rainbow Ripple
+
 **System Monitoring**
-- CPU/Memory/GPU Usage Status
+- CPU-Mem-GPU usage status
+
+**Custom Effects**
+- Assign built-in presets to groups of keyboard zones and save the layout as a named effect.
+
 ---
  
 ## Getting Started
